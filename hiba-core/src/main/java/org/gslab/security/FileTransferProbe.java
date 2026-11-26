@@ -34,8 +34,7 @@ public final class FileTransferProbe {
         f.setStartingPoint(0);
         System.out.println("Sending UNSIGNED " + file + " -> " + args[0] + ":" + args[1] + "  targetPath=" + args[2]
                 + "  fileName=" + f.getFileName());
-        new FileTransferClient().connect(Integer.parseInt(args[1]), args[0], f);
-        System.out.println("Connection closed by receiver");
+        System.out.println("Result: " + new FileTransferClient().connect(Integer.parseInt(args[1]), args[0], f));
         System.exit(0);
     }
 }

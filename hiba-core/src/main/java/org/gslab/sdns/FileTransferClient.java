@@ -19,6 +19,7 @@ import java.util.Arrays;
 import org.gslab.fileProtection.model.FileMetadata;
 import org.gslab.message_hiba.FileTransferClientHandler;
 import org.gslab.message_hiba.FileTransferFormat;
+import org.gslab.message_hiba.FileTransferResult;
 import org.gslab.model.RequestId;
 import org.gslab.security.FileTransferAuth;
 import org.slf4j.Logger;
@@ -48,9 +49,22 @@ public class FileTransferClient {
      * @param customPort       Custom port number
      * @param metadata         FileMetadata for blockchain verification
      * @param requestId        Request ID for tracking
-     * @return true if transfer successful, false otherwise
+     * @return true 表示接收端接受了檔案（連不上、中途斷線、接收端拒絕或雜湊不符都是 false）
      */
     public static boolean doTransfer(
+            String FilePath,
+            String targetPath,
+            String nodeIP,
+            Channel nodeChannel,
+            Integer customPort,
+            FileMetadata metadata,
+            RequestId requestId) {
+        return transfer(FilePath, targetPath, nodeIP, nodeChannel, customPort, metadata, requestId)
+                .accepted();
+    }
+
+    /** 同 {@link #doTransfer}，但回傳接收端的結果與原因 */
+    public static FileTransferResult transfer(
             String FilePath,
             String targetPath,
             String nodeIP,
@@ -108,15 +122,29 @@ public class FileTransferClient {
                             targetAddress,
                             port,
                             FilePath); //  + ":" + port + " ,target: " + targetPath
-            new FileTransferClient().connect(port, targetAddress, transferFile);
-            return true;
+            FileTransferResult result = new FileTransferClient().connect(port, targetAddress, transferFile);
+            if (!result.accepted()) {
+                logger.atWarn()
+                        .addKeyValue("requestId", requestId)
+                        .log("[DataPlane] {} to {}:{} failed: {}", fileName, targetAddress, port, result.reason());
+            } else if (result.reason() != null) {
+                logger.atInfo()
+                        .addKeyValue("requestId", requestId)
+                        .log("[DataPlane] {} to {}:{} accepted with warning: {}", fileName, targetAddress, port,
+                                result.reason());
+            }
+            return result;
         } catch (Exception e) {
             logger.atError().setCause(e).log("An exception occurred in FileTransferClient: {}", e.getMessage());
-            return false;
+            return FileTransferResult.failed(
+                    "cannot send to " + targetAddress + ": " + (e.getMessage() != null ? e.getMessage() : e));
         }
     }
 
-    public void connect(int port, String host, final FileTransferFormat transferFile) throws Exception {
+    /** 傳送一個檔案並等連線結束，回傳接收端的結果 */
+    public FileTransferResult connect(int port, String host, final FileTransferFormat transferFile)
+            throws Exception {
+        FileTransferClientHandler handler = new FileTransferClientHandler(transferFile);
         EventLoopGroup workerGroup = new NioEventLoopGroup();
         Bootstrap bootstrap = new Bootstrap();
         try {
@@ -136,11 +164,13 @@ public class FileTransferClient {
                             channel.pipeline().addLast(new ObjectEncoder());
                             channel.pipeline()
                                     .addLast(new ObjectDecoder(ClassResolvers.weakCachingConcurrentResolver(null)));
-                            channel.pipeline().addLast(new FileTransferClientHandler(transferFile));
+                            channel.pipeline().addLast(handler);
                         }
                     });
             ChannelFuture future = bootstrap.connect(host, port).sync();
             future.channel().closeFuture().sync();
+            FileTransferResult result = handler.result();
+            return result != null ? result : FileTransferResult.failed("no result");
         } finally {
             workerGroup.shutdownGracefully();
         }

@@ -1,5 +1,6 @@
 package org.gslab.sdns;
 
+import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import java.io.IOException;
@@ -13,6 +14,7 @@ import java.util.HexFormat;
 import java.util.List;
 import lombok.extern.slf4j.Slf4j;
 import org.gslab.message_hiba.FileTransferFormat;
+import org.gslab.message_hiba.FileTransferResult;
 import org.gslab.security.FileTransferAuth;
 import org.gslab.security.ReceivePathPolicy;
 import org.gslab.security.TransferSecurityConfig;
@@ -24,7 +26,9 @@ import org.gslab.util.PathUtil;
  * <p>
  * 第一個區塊：驗證傳送端 TPM 簽章與存檔路徑（mode=enforce 不通過就斷線；mode=log 只記錄，照舊寫入）。
  * 之後的區塊依序寫入並計算 SHA-256，連線結束時與標頭宣告的雜湊比對。
- * 回覆給傳送端的是目前已收到的位元組數（Integer），與舊版協定相同。
+ * 每個區塊回覆目前已收到的位元組數（Integer，與舊版協定相同）；
+ * 收完標頭宣告的大小、或拒絕時，再回一個 {@link FileTransferResult}，讓傳送端知道檔案是否被接受。
+ * 舊版傳送端只處理 Integer，會忽略這個物件。
  * </p>
  */
 @Slf4j
@@ -40,6 +44,8 @@ public class FileTransferServerHandler extends ChannelInboundHandlerAdapter {
     private long offset;
     private boolean rejected;
     private boolean finished;
+    /** log 模式下「本來會拒絕」的原因，回報給傳送端當警告 */
+    private String warning;
 
     public FileTransferServerHandler(TransferSecurityConfig cfg, ReceivePathPolicy policy) {
         this.cfg = cfg;
@@ -52,10 +58,13 @@ public class FileTransferServerHandler extends ChannelInboundHandlerAdapter {
             return;
         }
         try {
-            if (header == null && !open(ctx, f)) {
-                rejected = true;
-                ctx.close();
-                return;
+            if (header == null) {
+                String problem = open(ctx, f);
+                if (problem != null) {
+                    rejected = true;
+                    reply(ctx, FileTransferResult.rejected(f.getTransferId(), problem), true);
+                    return;
+                }
             }
             int n = f.getEndPoint();
             if (n > 0) {
@@ -73,9 +82,12 @@ public class FileTransferServerHandler extends ChannelInboundHandlerAdapter {
                 digest.update(bytes, 0, n);
                 offset += n;
                 ctx.writeAndFlush((int) offset);
+                if (header.getFileSize() > 0 && offset == header.getFileSize()) {
+                    // 收完宣告的大小：馬上比對雜湊並回報結果（傳送端收到後自行斷線）
+                    reply(ctx, finish(), false);
+                }
             } else {
-                finish();
-                ctx.close();
+                reply(ctx, finish(), true);
             }
         } catch (IOException e) {
             log.warn("[FileTransfer] Write failed for {}: {}", target, e.getMessage());
@@ -95,8 +107,8 @@ public class FileTransferServerHandler extends ChannelInboundHandlerAdapter {
         abort(ctx, "exception");
     }
 
-    /** 第一個區塊：驗證並開檔。回傳 false 表示拒絕 */
-    private boolean open(ChannelHandlerContext ctx, FileTransferFormat f) throws IOException {
+    /** 第一個區塊：驗證並開檔。回傳拒絕原因，null 表示接受 */
+    private String open(ChannelHandlerContext ctx, FileTransferFormat f) throws IOException {
         header = f;
         Mode mode = cfg.fileTransferAuth();
         Object remote = ctx.channel().remoteAddress();
@@ -131,8 +143,9 @@ public class FileTransferServerHandler extends ChannelInboundHandlerAdapter {
                         remote,
                         FileTransferAuth.shortId(f.getSenderEk()),
                         String.join("; ", problems));
-                return false;
+                return String.join("; ", problems);
             }
+            warning = String.join("; ", problems);
             log.warn(
                     "[FileTransfer] Would reject (log mode) {} -> {} from {} (sender {}): {}",
                     name,
@@ -167,13 +180,13 @@ public class FileTransferServerHandler extends ChannelInboundHandlerAdapter {
             throw new IllegalStateException(e);
         }
         log.info("[FileTransfer] Receiving {} (requestId {})", target, f.getRequestId());
-        return true;
+        return null;
     }
 
-    /** 連線結束：關檔並比對大小與雜湊 */
-    private void finish() {
+    /** 收完或連線結束：關檔並比對大小與雜湊。已處理過或沒有開檔時回傳 null */
+    private FileTransferResult finish() {
         if (finished || out == null) {
-            return;
+            return null;
         }
         finished = true;
         closeQuietly();
@@ -186,21 +199,38 @@ public class FileTransferServerHandler extends ChannelInboundHandlerAdapter {
                 problem = "SHA-256 mismatch (content altered in transit?)";
             }
         }
+        String id = header.getTransferId();
         if (problem == null) {
             log.info("[FileTransfer] receive: {} ({} bytes)", target, offset);
-            return;
+            return warning == null ? FileTransferResult.ok(id) : FileTransferResult.warning(id, warning);
         }
         if (cfg.fileTransferAuth() == Mode.ENFORCE) {
             deleteQuietly();
             log.warn("[FileTransfer] {} discarded: {}", target, problem);
-        } else {
-            log.warn("[FileTransfer] {}: {}", target, problem);
+            return FileTransferResult.rejected(id, problem);
+        }
+        log.warn("[FileTransfer] {}: {}", target, problem);
+        return FileTransferResult.warning(id, warning == null ? problem : warning + "; " + problem);
+    }
+
+    /** 回報結果給傳送端；close=true 時送出後斷線 */
+    private static void reply(ChannelHandlerContext ctx, FileTransferResult result, boolean close) {
+        if (result == null) {
+            if (close) {
+                ctx.close();
+            }
+            return;
+        }
+        var future = ctx.writeAndFlush(result);
+        if (close) {
+            future.addListener(ChannelFutureListener.CLOSE);
         }
     }
 
     private void abort(ChannelHandlerContext ctx, String reason) {
+        boolean wasOpen = out != null && !finished;
         rejected = true;
-        if (out != null && !finished) {
+        if (wasOpen) {
             finished = true;
             closeQuietly();
             if (cfg.fileTransferAuth() == Mode.ENFORCE) {
@@ -208,7 +238,12 @@ public class FileTransferServerHandler extends ChannelInboundHandlerAdapter {
             }
             log.warn("[FileTransfer] Transfer of {} aborted: {}", target, reason);
         }
-        ctx.close();
+        String id = header != null ? header.getTransferId() : null;
+        if (ctx.channel().isActive()) {
+            reply(ctx, FileTransferResult.rejected(id, "aborted: " + reason), true);
+        } else {
+            ctx.close();
+        }
     }
 
     private void closeQuietly() {

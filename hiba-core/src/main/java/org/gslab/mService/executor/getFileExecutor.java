@@ -16,6 +16,7 @@ import org.gslab.fileProtection.model.FileMetadata;
 import org.gslab.fileProtection.service.FileProtectionService;
 import org.gslab.model.response.FileOperationResult;
 import org.gslab.model.response.FileOperationResult.FileInfo;
+import org.gslab.message_hiba.FileTransferResult;
 import org.gslab.sdns.FileTransferClient;
 import org.gslab.sdns.HiBAInitial;
 import org.gslab.tpm.TPMService;
@@ -321,7 +322,7 @@ public class getFileExecutor extends Executor {
 
         // Remote execution: use FileTransferClient with dedicated DATA_PORT connection
         // This avoids blocking the control channel with large file transfers
-        boolean transferSuccess = FileTransferClient.doTransfer(
+        FileTransferResult transfer = FileTransferClient.transfer(
                 context.sourceFile.getPath(),
                 context.targetPath,
                 null, // nodeIP not needed, will be extracted from brokerChannel
@@ -331,7 +332,7 @@ public class getFileExecutor extends Executor {
                 null // requestId - not available in this context
                 );
 
-        if (transferSuccess) {
+        if (transfer.accepted()) {
             providedFiles.add(requestedFileName);
             resultInformation.put("transferred", true);
             resultInformation.put("localFile", false);
@@ -339,12 +340,16 @@ public class getFileExecutor extends Executor {
             resultInformation.put("fileName", requestedFileName);
             resultInformation.put("fileSize", context.sourceFile.length());
             resultInformation.put("brokerTargetPath", context.targetPath);
+            if (transfer.reason() != null) {
+                resultInformation.put("transferWarning", transfer.reason());
+            }
             addBlockchainInfoToResult(resultInformation, blockchain);
             logger.atInfo().log("File transfer to broker successful: {} -> {}", requestedFileName, context.targetPath);
         } else {
             resultInformation.put("transferred", false);
-            resultInformation.put("error", "File transfer failed via FileTransferClient");
-            logger.atError().log("File transfer failed: {} -> {}", requestedFileName, context.targetPath);
+            resultInformation.put("error", "File transfer failed: " + transfer.reason());
+            logger.atError()
+                    .log("File transfer failed: {} -> {}: {}", requestedFileName, context.targetPath, transfer.reason());
         }
     }
 

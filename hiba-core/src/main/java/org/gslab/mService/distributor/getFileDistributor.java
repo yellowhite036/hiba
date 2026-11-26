@@ -14,6 +14,7 @@ import org.gslab.fileProtection.model.FileMetadata;
 import org.gslab.model.RequestId;
 import org.gslab.model.TaskAssignment;
 import org.gslab.model.TaskRequest;
+import org.gslab.message_hiba.FileTransferResult;
 import org.gslab.sdns.FileTransferClient;
 import org.gslab.sdns.HiBAInitial;
 import org.slf4j.Logger;
@@ -720,17 +721,24 @@ public class getFileDistributor extends Distributor {
                             sourceFile.getPath(),
                             targetPath);
 
-            FileTransferClient.doTransfer(
-                    sourceFile.getPath(), targetPath, "localhost", null, lowerBrokerPort, metadata, requestId);
+            requireAccepted(FileTransferClient.transfer(
+                    sourceFile.getPath(), targetPath, "localhost", null, lowerBrokerPort, metadata, requestId));
         } else if (requestNodeChannel != null) {
             logger.atDebug()
                     .addKeyValue("requestId", requestId)
                     .log("Performing direct file transfer to request node: {} to {}", sourceFile.getPath(), targetPath);
 
-            FileTransferClient.doTransfer(
-                    sourceFile.getPath(), targetPath, null, requestNodeChannel, 8088, metadata, requestId);
+            requireAccepted(FileTransferClient.transfer(
+                    sourceFile.getPath(), targetPath, null, requestNodeChannel, 8088, metadata, requestId));
         } else {
             throw new RuntimeException("No valid channel or port for file transfer");
+        }
+    }
+
+    /** 接收端沒有接受檔案時丟出例外，由呼叫端記成 transferred=false */
+    private static void requireAccepted(FileTransferResult result) {
+        if (!result.accepted()) {
+            throw new RuntimeException(result.reason());
         }
     }
 

@@ -30,7 +30,9 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import org.gslab.message_hiba.FileTransferClientHandler;
 import org.gslab.message_hiba.FileTransferFormat;
+import org.gslab.message_hiba.FileTransferResult;
 import org.gslab.model.RequestId;
 import org.gslab.sdns.FileTransferServerHandler;
 import org.gslab.security.TransferSecurityConfig.Mode;
@@ -226,14 +228,22 @@ class FileTransferSecurityTest {
         Path written = work.resolve("receiveFile/getFile_1/NewNode-141/a.txt");
         assertThat(written).exists();
         assertThat(Files.readAllBytes(written)).isEqualTo(content);
-        // 每個區塊都回覆累計位元組數（舊版協定）
+        // 每個區塊都回覆累計位元組數（舊版協定），收完後回最終結果
         List<Integer> acks = new ArrayList<>();
+        FileTransferResult result = null;
         Object o;
         while ((o = ch.readOutbound()) != null) {
-            acks.add((Integer) o);
+            if (o instanceof FileTransferResult r) {
+                result = r;
+            } else {
+                acks.add((Integer) o);
+            }
         }
         assertThat(acks).isNotEmpty();
         assertThat(acks.get(acks.size() - 1)).isEqualTo(content.length);
+        assertThat(result).isNotNull();
+        assertThat(result.accepted()).isTrue();
+        assertThat(result.reason()).isNull();
     }
 
     @Test
@@ -247,6 +257,9 @@ class FileTransferSecurityTest {
         sendFile(ch, f, content, 1);
         assertThat(ch.isOpen()).isFalse();
         assertThat(work.resolve("receiveFile/x/a.txt")).doesNotExist();
+        FileTransferResult r = lastResult(ch);
+        assertThat(r.accepted()).isFalse();
+        assertThat(r.reason()).contains("unsigned");
     }
 
     @Test
@@ -267,8 +280,85 @@ class FileTransferSecurityTest {
         byte[] altered = "ORIGINAL content".getBytes(StandardCharsets.UTF_8);
         EmbeddedChannel ch = channel(Mode.ENFORCE);
         sendFile(ch, f, altered, 1);
+        FileTransferResult r = lastResult(ch);
         ch.close();
         assertThat(work.resolve("receiveFile/x/a.txt")).doesNotExist();
+        assertThat(r.accepted()).isFalse();
+        assertThat(r.reason()).contains("SHA-256");
+    }
+
+    @Test
+    @DisplayName("傳輸：log 模式，簽章正確但路徑不合規則 → 照常寫入，結果為接受並附警告")
+    void logModeReportsWarning() throws Exception {
+        byte[] content = "legacy path".getBytes(StandardCharsets.UTF_8);
+        String outside = work.resolve("elsewhere").toString();
+        EmbeddedChannel ch = channel(Mode.LOG);
+        sendFile(ch, signedHeader(outside, "a.txt", content), content, 2);
+        FileTransferResult r = lastResult(ch);
+        assertThat(r.accepted()).isTrue();
+        assertThat(r.reason()).contains("outside");
+        assertThat(work.resolve("elsewhere/a.txt")).exists();
+    }
+
+    // =====================================================================
+    // 傳送端與接收端串接（A2：傳送端知道結果）
+    // =====================================================================
+
+    @Test
+    @DisplayName("串接：合法傳輸 → 傳送端結果為接受，檔案內容一致")
+    void clientSeesAccepted() throws Exception {
+        byte[] content = "hello\n".repeat(30_000).getBytes(StandardCharsets.UTF_8);
+        Path src = Files.write(work.resolve("src.bin"), content);
+        FileTransferResult r = transfer(src, "receiveFile/t", Mode.ENFORCE, false);
+        assertThat(r.accepted()).isTrue();
+        assertThat(r.reason()).isNull();
+        assertThat(Files.readAllBytes(work.resolve("receiveFile/t/src.bin"))).isEqualTo(content);
+    }
+
+    @Test
+    @DisplayName("串接：小於 10 bytes 與空檔案 → 也能完整傳送（原本分塊大小為 0）")
+    void clientSendsTinyAndEmptyFiles() throws Exception {
+        Path tiny = Files.write(work.resolve("tiny.txt"), "abc".getBytes(StandardCharsets.UTF_8));
+        assertThat(transfer(tiny, "receiveFile/t", Mode.ENFORCE, false).accepted()).isTrue();
+        assertThat(Files.readString(work.resolve("receiveFile/t/tiny.txt"))).isEqualTo("abc");
+
+        Path empty = Files.write(work.resolve("empty.txt"), new byte[0]);
+        assertThat(transfer(empty, "receiveFile/t", Mode.ENFORCE, false).accepted()).isTrue();
+        assertThat(work.resolve("receiveFile/t/empty.txt")).exists();
+    }
+
+    @Test
+    @DisplayName("串接：接收端拒絕（路徑跳出）→ 傳送端結果為拒絕並帶原因")
+    void clientSeesRejected() throws Exception {
+        Path src = Files.write(work.resolve("evil.txt"), "evil".getBytes(StandardCharsets.UTF_8));
+        FileTransferResult r = transfer(src, "/tmp", Mode.ENFORCE, false);
+        assertThat(r.accepted()).isFalse();
+        assertThat(r.reason()).contains("outside");
+    }
+
+    @Test
+    @DisplayName("串接：舊版接收端不回結果 → 全部位元組被確認就視為成功")
+    void clientAcceptsLegacyReceiver() throws Exception {
+        Path src = Files.write(work.resolve("old.txt"), "legacy".getBytes(StandardCharsets.UTF_8));
+        FileTransferResult r = transfer(src, "receiveFile/t", Mode.ENFORCE, true);
+        assertThat(r.accepted()).isTrue();
+        assertThat(r.reason()).contains("older version");
+    }
+
+    @Test
+    @DisplayName("串接：還沒送完連線就斷 → 傳送端結果為失敗")
+    void clientSeesBrokenConnection() throws Exception {
+        Path src = Files.write(work.resolve("cut.txt"), "0123456789".repeat(100).getBytes(StandardCharsets.UTF_8));
+        FileTransferFormat f = new FileTransferFormat();
+        f.setFile(src.toFile());
+        f.setFileName("cut.txt");
+        f.setTargetPath("receiveFile/t");
+        FileTransferAuth.sign(f, src.toFile());
+        FileTransferClientHandler handler = new FileTransferClientHandler(f);
+        EmbeddedChannel client = new EmbeddedChannel(handler);
+        client.close();
+        assertThat(handler.result().accepted()).isFalse();
+        assertThat(handler.result().reason()).contains("connection closed after 0 of 1000");
     }
 
     @Test
@@ -331,6 +421,56 @@ class FileTransferSecurityTest {
 
     private ReceivePathPolicy policy() {
         return new ReceivePathPolicy(work, List.of("receiveFile", "files"));
+    }
+
+    /** 接收端送出的最後一個 FileTransferResult */
+    private static FileTransferResult lastResult(EmbeddedChannel ch) {
+        FileTransferResult result = null;
+        Object o;
+        while ((o = ch.readOutbound()) != null) {
+            if (o instanceof FileTransferResult r) {
+                result = r;
+            }
+        }
+        assertThat(result).as("receiver result").isNotNull();
+        return result;
+    }
+
+    /** 用真正的 FileTransferClientHandler 與接收端互傳訊息；dropResults 模擬不回結果的舊版接收端 */
+    private FileTransferResult transfer(Path src, String targetPath, Mode mode, boolean dropResults)
+            throws Exception {
+        FileTransferFormat f = new FileTransferFormat();
+        f.setFile(src.toFile());
+        f.setFileName(src.getFileName().toString());
+        f.setTargetPath(targetPath);
+        f.setStartingPoint(0);
+        FileTransferAuth.sign(f, src.toFile());
+        FileTransferClientHandler handler = new FileTransferClientHandler(f);
+        EmbeddedChannel server = channel(mode);
+        EmbeddedChannel client = new EmbeddedChannel(handler);
+        for (int i = 0; i < 10_000; i++) {
+            boolean moved = false;
+            Object o;
+            while ((o = client.readOutbound()) != null) {
+                moved = true;
+                if (server.isOpen()) {
+                    server.writeInbound(o);
+                }
+            }
+            while ((o = server.readOutbound()) != null) {
+                moved = true;
+                if (client.isOpen() && !(dropResults && o instanceof FileTransferResult)) {
+                    client.writeInbound(o);
+                }
+            }
+            if (!moved) {
+                break;
+            }
+        }
+        // TCP 斷線：任一端關閉，另一端也收到 channelInactive（舊版接收端時由傳送端逾時關閉）
+        client.close();
+        server.close();
+        return handler.result();
     }
 
     private EmbeddedChannel channel(Mode mode) {
