@@ -10,6 +10,7 @@ import java.util.Map;
 import java.util.Map.Entry;
 import java.util.concurrent.TimeUnit;
 import org.gslab.sdns.AcctRole;
+import org.gslab.sdns.CrossSite;
 import org.gslab.sdns.HiBAInitial;
 import org.gslab.sdns.HiBANetwork;
 import org.slf4j.Logger;
@@ -153,12 +154,14 @@ public class MulticastController implements Runnable {
                         loneInitRounds = 0;
                         LOGGER.atInfo().log("Start Connection Stage.");
                         setMode("connection");
-                    } else if (AcctRole.isRootTier() && ++loneInitRounds >= LONE_ROOT_INIT_ROUNDS) {
+                    } else if ((AcctRole.isRootTier() || CrossSite.get().hasUpper())
+                            && ++loneInitRounds >= LONE_ROOT_INIT_ROUNDS) {
                         // 根網段只剩自己（其他節點都離線）：沒有人可以選舉，自己當 broker，
                         // 根網段才有 broker 擔任 accounting server、讓下層網段接上來。之後有別的節點出現，
                         // 它會收到本機的 broker 信標而加入；同網段兩個 broker 時由既有的讓位機制處理。
                         loneInitRounds = 0;
-                        LOGGER.atInfo().log("No other node answered in the root network, local becomes the broker.");
+                        // 跨網路站點（設定了 CrossSite.upperBrokers）同樣：站點只有自己一台也要當 broker 連上層
+                        LOGGER.atInfo().log("No other node answered in this network, local becomes the broker.");
                         brokerContent.putAll(brokerBeacon());
                         for (int i = 0; i < HiBAInitial.isBrokerMCASTFrequency; i++) {
                             MulticastPublisher.sendMulticast(brokerContent);

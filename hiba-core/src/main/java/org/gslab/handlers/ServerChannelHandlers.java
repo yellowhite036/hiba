@@ -469,7 +469,7 @@ public class ServerChannelHandlers {
             msg = new RegisteMessage(
                     msg.getRequestName(), msg.getRequestId(), msg.getJoinTime(), msg.getDeadline(), requestInformation);
 
-            String brokerHost = ((InetSocketAddress) network.getBrokerChannel().remoteAddress()).getHostName();
+            String brokerHost = ((InetSocketAddress) network.getBrokerChannel().remoteAddress()).getHostString();
             log.atInfo()
                     .addKeyValue("requestId", requestId)
                     .addKeyValue("brokerHost", brokerHost)

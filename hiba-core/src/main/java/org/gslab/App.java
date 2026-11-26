@@ -485,7 +485,7 @@ public class App {
         // Use CompletableFuture instead of AtomicReference for async handling
         CompletableFuture<RegisteResponse> registeResponseFuture = new CompletableFuture<>();
 
-        String brokerHost = ((InetSocketAddress) network.getBrokerChannel().remoteAddress()).getHostName();
+        String brokerHost = ((InetSocketAddress) network.getBrokerChannel().remoteAddress()).getHostString();
         logger.atDebug()
                 .addKeyValue("requestId", requestId)
                 .addKeyValue("brokerHost", brokerHost)

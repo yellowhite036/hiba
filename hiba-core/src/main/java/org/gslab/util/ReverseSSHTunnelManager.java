@@ -13,6 +13,11 @@ public class ReverseSSHTunnelManager implements AutoCloseable {
     private Process reverseSSHProcess;
 
     public boolean createTunnel(String localPort, String remotePort, String user, String sshHost) {
+        return createTunnel(localPort, remotePort, user, sshHost, 22);
+    }
+
+    /** @param sshPort 上層 broker 的 SSH port（跨網路時 port forward 可能不是 22） */
+    public boolean createTunnel(String localPort, String remotePort, String user, String sshHost, int sshPort) {
         try {
             // 先清理可能存在的隧道
             cleanupExistingTunnel(localPort, sshHost);
@@ -23,7 +28,7 @@ public class ReverseSSHTunnelManager implements AutoCloseable {
                     .addKeyValue("sshHost", sshHost)
                     .log("Creating Reverse SSH Tunnel");
 
-            ProcessBuilder pb = new ProcessBuilder(
+            java.util.List<String> cmd = new java.util.ArrayList<>(java.util.List.of(
                     "ssh",
                     "-CNR",
                     remotePort + ":localhost" + ":" + localPort,
@@ -38,7 +43,12 @@ public class ReverseSSHTunnelManager implements AutoCloseable {
                     "-o",
                     "BatchMode=yes",
                     "-o",
-                    "StrictHostKeyChecking=accept-new");
+                    "StrictHostKeyChecking=accept-new"));
+            if (sshPort > 0 && sshPort != 22) {
+                cmd.add("-p");
+                cmd.add(String.valueOf(sshPort));
+            }
+            ProcessBuilder pb = new ProcessBuilder(cmd);
 
             // 重定向輸出到日誌
             pb.redirectOutput(new File("./logs/reverse_ssh_tunnel.log"));
@@ -50,7 +60,7 @@ public class ReverseSSHTunnelManager implements AutoCloseable {
             Thread.sleep(2000);
 
             // 驗證隧道是否成功建立
-            return verifyTunnel(localPort, sshHost);
+            return verifyTunnel(localPort, sshHost, sshPort);
 
         } catch (Exception e) {
             logger.atError().setCause(e).log("Failed to create Reverse SSH tunnel");
@@ -81,8 +91,9 @@ public class ReverseSSHTunnelManager implements AutoCloseable {
         return processExists;
     }
 
-    private boolean verifyTunnel(String port, String host) throws Exception {
-        ProcessBuilder pb = new ProcessBuilder("ssh", "user@" + host, "netstat -ln | grep " + port);
+    private boolean verifyTunnel(String port, String host, int sshPort) throws Exception {
+        ProcessBuilder pb = new ProcessBuilder(
+                "ssh", "-p", String.valueOf(sshPort > 0 ? sshPort : 22), "user@" + host, "netstat -ln | grep " + port);
         Process verify = pb.start();
 
         BufferedReader reader = new BufferedReader(new InputStreamReader(verify.getInputStream()));

@@ -716,17 +716,24 @@ public class HiBANetwork implements SdnNetwork {
     }
 
     public ChannelFuture connectTo(Bootstrap bootstrap, String host, int port) throws InterruptedException {
-        ChannelFuture connectFuture = bootstrap.connect(new InetSocketAddress(host, port));
+        // 跨網路：私有位址改連對應的位址，並用較長的連線逾時（見 CrossSite）
+        CrossSite cs = CrossSite.get();
+        String target = cs.resolve(host);
+        Bootstrap b = cs.isWan(target)
+                ? bootstrap.clone().option(ChannelOption.CONNECT_TIMEOUT_MILLIS, cs.connectTimeoutMs(target))
+                : bootstrap;
+        ChannelFuture connectFuture = b.connect(new InetSocketAddress(target, port));
         connectFuture.await();
         return connectFuture;
     }
 
     public Object sendMessage(String host, Message message) throws Exception {
         AtomicReference<Object> response = new AtomicReference<>();
+        String target = CrossSite.get().resolve(host);
         ChannelFuture channelFuture = new Bootstrap()
                 .group(sendMessageWorker)
                 .channel(NioSocketChannel.class)
-                .option(ChannelOption.CONNECT_TIMEOUT_MILLIS, 1000)
+                .option(ChannelOption.CONNECT_TIMEOUT_MILLIS, CrossSite.get().connectTimeoutMs(target))
                 .handler(new ChannelInitializer<>() {
                     @Override
                     protected void initChannel(Channel channel) {
@@ -769,7 +776,7 @@ public class HiBANetwork implements SdnNetwork {
                         });
                     }
                 })
-                .connect(new InetSocketAddress(host, HIBA_PORT));
+                .connect(new InetSocketAddress(target, HIBA_PORT));
 
         channelFuture.await();
 
@@ -850,10 +857,11 @@ public class HiBANetwork implements SdnNetwork {
     public void sendConnectMessage(String hostName, Message message, Initializer initializer, boolean closeAfterSend)
             throws Exception {
         NioEventLoopGroup bossWorker = new NioEventLoopGroup();
+        String target = CrossSite.get().resolve(hostName);
         ChannelFuture channelFuture = new Bootstrap()
                 .group(bossWorker)
                 .channel(NioSocketChannel.class)
-                .option(ChannelOption.CONNECT_TIMEOUT_MILLIS, 1000)
+                .option(ChannelOption.CONNECT_TIMEOUT_MILLIS, CrossSite.get().connectTimeoutMs(target))
                 .handler(new ChannelInitializer<>() {
                     @Override
                     protected void initChannel(Channel channel) {
@@ -900,7 +908,7 @@ public class HiBANetwork implements SdnNetwork {
                         });
                     }
                 })
-                .connect(new InetSocketAddress(hostName, HIBA_PORT));
+                .connect(new InetSocketAddress(target, HIBA_PORT));
 
         channelFuture.await();
 
@@ -1122,6 +1130,13 @@ public class HiBANetwork implements SdnNetwork {
                                 AcctRole.invalidate();
                                 brokerInformation.clear();
                             }
+                        }
+                        if (CrossSite.get().hasUpper()) {
+                            // 跨網路站點：直接連 env.json CrossSite.upperBrokers（不用 traceroute 與 broker 清單比對）
+                            if (brokerChannel == null && associateConfiguredUpper()) {
+                                resetEvent = true;
+                            }
+                            break;
                         }
                         if (accountingServerChannel == null & brokerChannel == null) {
                             if (tcpScanning) {
@@ -1436,6 +1451,79 @@ public class HiBANetwork implements SdnNetwork {
             return maxEntry.getKey();
         }
 
+        private long lastConfiguredUpperAttempt = 0;
+
+        /**
+         * 依序連 env.json CrossSite.upperBrokers 設定的上層 broker 並建立反向通道（每 5 秒最多試一輪）。
+         * 上層回報的私有位址會對應到實際連上的位址，之後的 handleBrokerHost、SSH 通道都改連這個位址。
+         *
+         * @return 連上時回傳 true
+         */
+        private boolean associateConfiguredUpper() {
+            long now = System.currentTimeMillis();
+            if (now - lastConfiguredUpperAttempt < 5000) {
+                return false;
+            }
+            lastConfiguredUpperAttempt = now;
+            CrossSite cs = CrossSite.get();
+            for (String upper : cs.upperBrokers()) {
+                ChannelFuture connectFuture = null;
+                try {
+                    connectFuture = connectToBroker(clientBootstrap, upper);
+                    if (!connectFuture.isSuccess()) {
+                        logger.atInfo().log(
+                                "[CrossSite] Can't connect to upper broker {}: {}",
+                                upper,
+                                connectFuture.cause() == null ? "" : connectFuture.cause().getMessage());
+                        continue;
+                    }
+                    String connectionTime = Long.toString(System.currentTimeMillis());
+                    String ciphertext = AESUtil.encryptAES(HiBAInitial.pubKey, connectionTime);
+                    Object reply = sendMessage(
+                            upper,
+                            new createReverseChannelMessage(
+                                    ciphertext,
+                                    HiBAInitial.sysName,
+                                    LOCAL_IP,
+                                    HiBAInitial.nodeName,
+                                    connectionTime,
+                                    usingPort));
+                    if (!(reply instanceof createReverseChannelResponse response)) {
+                        logger.atInfo().log("[CrossSite] Upper broker {} did not answer the reverse channel request", upper);
+                        connectFuture.channel().close();
+                        continue;
+                    }
+                    cs.learn(response.getUpperLayerAddress(), upper, LOCAL_IP);
+                    Integer port = response.getPort();
+                    String plaintext = AESUtil.decryptAES(response.getPubKey(), response.getConnectionTime());
+                    if (setChannelPubKey(plaintext)
+                            && createReverseChannel(response.getUpperLayerDeviceName(), upper, port)) {
+                        logger.atInfo().log(
+                                "Reverse channel establishment. -> {} {}:{}",
+                                response.getUpperLayerDeviceName(),
+                                upper,
+                                port);
+                        usingPort.add(String.valueOf(port));
+                    }
+                    if (brokerChannel != null) {
+                        brokerChannel.close();
+                    }
+                    brokerChannel = connectFuture.channel();
+                    logger.atInfo().log(
+                            "[CrossSite] Connected to upper broker {} (it reports address {})",
+                            upper,
+                            response.getUpperLayerAddress());
+                    return true;
+                } catch (Exception e) {
+                    logger.atInfo().log("[CrossSite] Can't associate upper broker {}: {}", upper, e.toString());
+                    if (connectFuture != null && connectFuture.isSuccess()) {
+                        connectFuture.channel().close();
+                    }
+                }
+            }
+            return false;
+        }
+
         private boolean createReverseChannel(String clientDeviceName, String clientAddress, Integer port) {
             // 使用ReverseSSHTunnelManager建立SSH隧道
             logger.atInfo().log(
@@ -1452,8 +1540,8 @@ public class HiBANetwork implements SdnNetwork {
                     String.valueOf(HiBAInitial.DATA_PORT), // local port
                     String.valueOf(port), // remote port
                     sshUser, // SSH user
-                    clientAddress // SSH host
-                    );
+                    CrossSite.get().resolve(clientAddress), // SSH host（跨網路時改連對應的位址）
+                    CrossSite.get().sshPort());
 
             if (!result) {
                 logger.atError().log("Failed to create SSH tunnel to {}:{}", clientAddress, port);
@@ -1774,7 +1862,7 @@ public class HiBANetwork implements SdnNetwork {
 
                 int times = responseTimeoutSec.getAndIncrement();
 
-                if (times >= 3) {
+                if (times >= CrossSite.get().keepaliveMisses(accountingServerChannel)) {
                     msgCount += 1;
                     msgCount1 += 1;
                     try {
@@ -1839,7 +1927,7 @@ public class HiBANetwork implements SdnNetwork {
                 acctLowerBroker.forEach((channel, info) -> {
                     if (counter.containsKey(channel)) {
                         int lostConnectSec = counter.get(channel).incrementAndGet();
-                        if (lostConnectSec >= 3) {
+                        if (lostConnectSec >= CrossSite.get().keepaliveMisses(channel)) {
                             try {
                                 channel.close().sync();
                             } catch (InterruptedException e) {
@@ -1928,7 +2016,7 @@ public class HiBANetwork implements SdnNetwork {
                     updateDeviceInfoCount += 1;
                 }
 
-                if (times >= 3) {
+                if (times >= CrossSite.get().keepaliveMisses(brokerChannel)) {
                     logger.atInfo().log("Broker Lost Connect: {}", brokerName);
                     logger.atInfo().log("Find the Broker again.");
                     multicastBrokerSelector.sameTierNodes.remove(brokerName); // 這部份要改成 重啟broker選擇器,
@@ -1973,7 +2061,7 @@ public class HiBANetwork implements SdnNetwork {
                 clients.forEach((channel, info) -> {
                     if (counter.containsKey(channel)) {
                         int lostConnectSec = counter.get(channel).incrementAndGet();
-                        if (lostConnectSec >= 3) {
+                        if (lostConnectSec >= CrossSite.get().keepaliveMisses(channel)) {
                             try {
                                 channel.close().sync();
                             } catch (InterruptedException e) {

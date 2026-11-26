@@ -68,6 +68,9 @@ public final class AcctRole {
 
     /** 本機在根網段（accounting server 位址所在的 /24） */
     public static boolean isRootTier() {
+        if (CrossSite.get().hasUpper()) {
+            return false; // 跨網路站點：有設定上層，一定不是根網段（兩邊剛好用同一個網段時也一樣）
+        }
         String root = prefixOf(seed());
         return root != null && root.equals(prefixOf(HiBANetwork.LOCAL_IP));
     }
@@ -170,8 +173,8 @@ public final class AcctRole {
             }
         }
         String root = prefixOf(seed);
-        if (root == null) {
-            return null;
+        if (root == null || CrossSite.get().hasUpper() || !CrossSite.isPrivate(seed)) {
+            return null; // 跨網路站點或公網位址：不掃描整個網段
         }
         logger.atInfo().log("Accounting server {} unreachable, scanning {}.0/24 for the current one", seed, root);
         return scan(root);
@@ -217,8 +220,8 @@ public final class AcctRole {
     }
 
     private static CompletableFuture<JSONObject> queryAsync(String host) {
-        HttpRequest request = HttpRequest.newBuilder(
-                        URI.create("http://" + host + ":" + HiBAInitial.HTTP_REQUEST_PORT + "/api/acct"))
+        HttpRequest request = HttpRequest.newBuilder(URI.create(
+                        "http://" + CrossSite.get().resolve(host) + ":" + HiBAInitial.HTTP_REQUEST_PORT + "/api/acct"))
                 .timeout(Duration.ofSeconds(2))
                 .GET()
                 .build();
@@ -266,9 +269,9 @@ public final class AcctRole {
             return null;
         }
         try {
-            HttpRequest request = HttpRequest.newBuilder(
-                            URI.create("http://" + host + ":" + HiBAInitial.HTTP_REQUEST_PORT + "/api/acct"))
-                    .timeout(Duration.ofSeconds(2))
+            HttpRequest request = HttpRequest.newBuilder(URI.create(
+                            "http://" + CrossSite.get().resolve(host) + ":" + HiBAInitial.HTTP_REQUEST_PORT + "/api/acct"))
+                    .timeout(Duration.ofSeconds(CrossSite.get().isWan(CrossSite.get().resolve(host)) ? 5 : 2))
                     .GET()
                     .build();
             HttpResponse<String> response = HTTP.send(request, HttpResponse.BodyHandlers.ofString());

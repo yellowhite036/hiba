@@ -152,6 +152,7 @@ public class FileTransferClient {
                     .group(workerGroup)
                     .channel(NioSocketChannel.class)
                     .option(ChannelOption.TCP_NODELAY, true)
+                    .option(ChannelOption.CONNECT_TIMEOUT_MILLIS, CrossSite.get().connectTimeoutMs(CrossSite.get().resolve(host)))
                     .handler(new ChannelInitializer<>() {
 
                         @Override
@@ -167,7 +168,8 @@ public class FileTransferClient {
                             channel.pipeline().addLast(handler);
                         }
                     });
-            ChannelFuture future = bootstrap.connect(host, port).sync();
+            // 跨網路：私有位址改連對應的位址（見 CrossSite）
+            ChannelFuture future = bootstrap.connect(CrossSite.get().resolve(host), port).sync();
             future.channel().closeFuture().sync();
             FileTransferResult result = handler.result();
             return result != null ? result : FileTransferResult.failed("no result");
