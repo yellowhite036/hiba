@@ -112,6 +112,21 @@ public class ClientChannelHandlers {
 
         @Override
         public void channelInactive(ChannelHandlerContext ctx) throws Exception {
+            // 這個 handler 也裝在 accounting server 連線、連不上的候選 broker 等其他對外連線上。
+            // 只有「和上層 broker 的連線」斷掉才要中止工作：
+            // - 根網段的 broker 沒有上層，任何連線斷掉都不相干
+            // - 上層連線還在、斷的是別條連線，也不相干
+            // 以前任何一條斷掉都會中斷 distributeThread，而且執行緒結束後不會重開，之後所有請求都卡住
+            io.netty.channel.Channel upper = network.getBrokerChannel();
+            boolean rootBroker = "isBroker".equals(MulticastController.getMode())
+                    && org.gslab.sdns.AcctRole.isRootTier();
+            if (rootBroker || (upper != null && upper != ctx.channel())) {
+                logger.atDebug()
+                        .addKeyValue("channel", ctx.channel())
+                        .log("Channel inactive (not the upper broker connection)");
+                super.channelInactive(ctx);
+                return;
+            }
             logger.atWarn()
                     .addKeyValue("channel", ctx.channel())
                     .log("Channel inactive (connection to broker lost). Shutting down taskExecutor.");

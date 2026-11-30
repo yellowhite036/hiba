@@ -533,7 +533,9 @@ elif [ "$AUTOSTART" = off ] && [ -f "$HIBA_UNIT" ]; then
 fi
 SETUP_CMD="bash $(printf %q "$SCRIPT_DIR/setup_node.sh") --name $(printf %q "$NAME") --acct $(printf %q "$ACCT") --dir $(printf %q "$DIR")"
 if [ "$DO_START" = 1 ]; then
-    if [ -r /dev/tpmrm0 ] && [ -w /dev/tpmrm0 ]; then
+    # 用 hiba.service 啟動時 systemd 會給 tss 群組（SupplementaryGroups），不需要 sg；
+    # 新版 Ubuntu 可能沒有 sg 指令
+    if { [ -r /dev/tpmrm0 ] && [ -w /dev/tpmrm0 ]; } || [ -f "$HIBA_UNIT" ] || ! command -v sg >/dev/null; then
         bash -c "$SETUP_CMD"
     else
         # 剛加入群組、還沒重新登入：用 sg 讓 HiBA 以 tss 群組身分執行

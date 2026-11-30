@@ -1,8 +1,6 @@
 package org.gslab.util;
 
-import java.io.BufferedReader;
 import java.io.File;
-import java.io.InputStreamReader;
 import java.util.concurrent.TimeUnit;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -91,15 +89,24 @@ public class ReverseSSHTunnelManager implements AutoCloseable {
         return processExists;
     }
 
+    /**
+     * 通道是否建立成功：ssh 用了 ExitOnForwardFailure=yes 和 BatchMode=yes，
+     * 登入失敗或上層的 port 開不起來時 ssh 會自己結束；幾秒後仍在執行就代表轉發成功。
+     * 以前另外用寫死的 user 帳號 ssh 回上層跑 netstat 檢查：上層帳號不是 user、
+     * 金鑰只允許轉發、或沒有 netstat 時都會誤判失敗。
+     */
     private boolean verifyTunnel(String port, String host, int sshPort) throws Exception {
-        ProcessBuilder pb = new ProcessBuilder(
-                "ssh", "-p", String.valueOf(sshPort > 0 ? sshPort : 22), "user@" + host, "netstat -ln | grep " + port);
-        Process verify = pb.start();
-
-        BufferedReader reader = new BufferedReader(new InputStreamReader(verify.getInputStream()));
-        String output = reader.readLine();
-
-        return output != null && output.contains(port);
+        Process p = reverseSSHProcess;
+        if (p == null) {
+            return false;
+        }
+        // createTunnel 已等 2 秒；跨網路登入較慢，再多等最多 4 秒看 ssh 有沒有結束
+        if (p.waitFor(4, TimeUnit.SECONDS)) {
+            logger.atWarn().log(
+                    "SSH tunnel to {}:{} (remote port {}) exited with code {}", host, sshPort, port, p.exitValue());
+            return false;
+        }
+        return true;
     }
 
     @Override

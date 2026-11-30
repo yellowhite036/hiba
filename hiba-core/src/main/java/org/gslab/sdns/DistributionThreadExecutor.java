@@ -148,16 +148,15 @@ public class DistributionThreadExecutor implements Runnable {
                 processRequest(requestMap);
 
             } catch (InterruptedException e) {
-                logger.atError().log("Broker Distribute Shutdown");
-                logger.atError().setCause(e).log("Interrupted. Shutting down distribute thread");
-                Thread.currentThread().interrupt();
-                break;
+                // 和上層 broker 的連線斷掉時會中斷這條執行緒：放棄目前這個請求，但執行緒要繼續處理之後的請求。
+                // 以前直接結束，之後排進佇列的請求永遠不會被處理（請求端只看到 RequestFinishMessage 逾時）
+                logger.atWarn().log("Distribute thread interrupted; current request aborted, waiting for the next one");
+                Thread.interrupted(); // 清掉中斷旗標，避免下一次 take() 立刻又被中斷
             } catch (Exception e) {
                 logger.atError().setCause(e).log("Uncaught exception in distribute thread loop");
                 e.printStackTrace();
             }
         }
-        logger.atDebug().log("Distribute thread exiting");
     }
 
     private void processRequest(Map<String, Object> requestMap) throws Exception {

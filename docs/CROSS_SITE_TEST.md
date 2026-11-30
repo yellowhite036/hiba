@@ -103,9 +103,44 @@
 
 | # | 情境 | 預期 |
 |---|---|---|
-| X3-1 | 一台節點接手機網卡，設定如第 2 節 | 連上 141，節點狀態頁看得到它 |
+| X3-1 | 一台節點接手機網卡，設定如第 2 節 | 連上根 broker，節點狀態頁看得到它 |
 | X3-2 | 從異地節點送 getFile | 成功（檔案經反向 SSH 通道回到異地節點） |
 | X3-3 | 手機網路短暫中斷 5 秒 | 不會被判定斷線、不重新選 broker |
+
+**環境（2026-11-30）**：異地節點為新裝的 Ubuntu VM（NewNode-R1，VMware NAT `192.168.193.128`），
+用 `install_node.sh` 在實驗室網路安裝、上鏈註冊後，筆電改接 iPhone 熱點（`172.20.10.x`，對外 `27.242.96.10`）。
+根站點用 UPnP 暫時開 port：ASUS 路由器只允許每台機器替自己開 port，8091／8088／2222→22 要在根 broker（173）上開，
+8092／8093／8545 在 Pi 上開。
+
+**X3-1 結果：通過。** NewNode-R1 log：`No other node answered in this network, local becomes the broker.`、
+`[CrossSite] 192.168.1.173 is reachable at 163.18.49.35`、`[CrossSite] Connected to upper broker 163.18.49.35 (it reports address 192.168.1.173)`；
+節點狀態頁 NewNode-R1 online、上層為 173。反向通道 `ssh -CNR 9010:localhost:8088 abcd@163.18.49.35 -p 2222` 建立，173 上聽 `127.0.0.1:9010`。
+
+**X3-2 結果：通過（16:44）。** 從 NewNode-R1 送 getFile，取得 141 的 `wallet_test.txt`（73 bytes，雜湊一致），
+路徑 141 → 173 → 2222 反向 SSH 通道 → NewNode-R1。過程中發現並修正三個問題（見下）。
+
+**X3-3 結果：通過（17:24，新版 `3c470972`）。** 在異地節點用 netem 讓網卡封包全部遺失約 6 秒
+（`sudo tc qdisc add dev <網卡> root netem loss 100%; sleep 5; sudo tc qdisc del dev <網卡> root`），
+之後 90 秒內沒有 `Channel inactive`、`Broker Lost`，也沒有重建通道；getFile 仍成功。修正版部署後斷線重連再送 getFile 也成功（173 不再卡住）。
+
+模擬斷線的方法：
+- **用 netem（建議）**：封包送出後沒有回應，和真實斷線相同。
+- **不要用 `iptables -I OUTPUT … -j DROP`**：本機寫入會立刻失敗（Operation not permitted），HiBA 約 3 秒就關掉連線，測不到斷線容忍。
+- **直接關手機熱點**：連同筆電重新連上通常超過 10 秒，HiBA 也會偵測到網卡中斷（`Detected that the network cable has been unplugged`），
+  所以會判定斷線並重連；實測約 10 秒內自動接回、重建通道。
+
+**測試中發現的問題**
+
+| 問題 | 現象 | 修正 |
+|---|---|---|
+| 根 broker 的請求處理執行緒被無關連線中斷後永久停止 | 173 收下請求（`Local take request`）後沒有任何處理紀錄，請求端 30 秒後 `Timeout waiting for RequestFinishMessage`；thread dump 沒有 `DistributionThreadExecutor`。處理過下層 broker 轉上來的請求後，任何一條對外連線（accounting server、候選 broker）斷掉都會中斷這條執行緒，而執行緒結束後不會重開 | 只有和上層 broker 的連線斷掉才中止；根 broker 一律略過；被中斷時只放棄目前的請求，執行緒繼續執行。暫時處置：重啟 173 的 HiBA |
+| 反向 SSH 通道一律被誤判建立失敗 | log `Failed to create SSH tunnel to 163.18.49.35:9010`，但通道其實已建立。檢查步驟用寫死的 `user@` 帳號 ssh 回上層跑 `netstat` | 改看本機 ssh 行程（`ExitOnForwardFailure`＋`BatchMode`，失敗會自己結束），失敗時記錄結束碼 |
+| `install_node.sh` 在沒有 `sg` 的 Ubuntu 上不會啟動 HiBA | 第 6 步 `sg: command not found` | 已有 `hiba.service`（systemd 會給 tss 群組）或沒有 `sg` 時直接執行 `setup_node.sh` |
+
+另外：
+- 安裝後若改了節點的作業系統帳號名稱，`/etc/systemd/system/hiba-autoupdate.service` 的 `--user`／`--dir` 要一起改，
+  否則自動更新每次都失敗（`id: 'user': no such user`），節點停在舊版。
+- accounting server 的 broker 清單會出現異地站點 broker 的私有位址（`192.168.193.128`），根站點連不到；目前只出現在 log，之後處理。
 
 ## 4. 尚未完成
 
