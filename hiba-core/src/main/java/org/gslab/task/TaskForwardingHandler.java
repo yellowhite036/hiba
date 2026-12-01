@@ -105,6 +105,10 @@ public class TaskForwardingHandler {
 
             @SuppressWarnings("unchecked")
             Map<String, Object> lowerBrokerInfo = (Map<String, Object>) HiBANetwork.reverseChannelList.get(lowerBroker);
+            if (lowerBrokerInfo == null) {
+                // 下層 broker 斷線重連中，反向通道還沒登記
+                throw new IllegalStateException("No reverse channel registered for lower broker " + lowerBroker);
+            }
             String lowerBrokerPort = (String) lowerBrokerInfo.get("port");
 
             logger.atInfo()

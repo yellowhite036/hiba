@@ -1,0 +1,127 @@
+# C：TLS＋TPM 身分綁定（設計）
+
+> 目標：節點之間的連線加密，且對方身分由 TPM 背書、對照鏈上確認，不需要憑證中心。
+> 對應 `TARGET_ARCHITECTURE.md` 的 C。本文是 C1（加密與綁定）；C2（所有地方改用 EK 識別設備）另做。
+
+---
+
+## 1. 現況（2026-12-01 對照程式碼）
+
+| port | 用途 | 伺服器端 | 用戶端 | pipeline |
+|---|---|---|---|---|
+| 8091 | HiBA 控制訊息 | `HiBANetwork.startServer` | `clientBootstrap`（`connectTo`/`connectToBroker`）、`sendMessage`、`sendConnectMessage`、`Traceroute.connectAccountingServerToCheckInterface` | `HiBAFrameDecoder` → `MessageCodec` → `tpmVerify` → `tpmSign` → 業務 |
+| 8093 | accounting server 連線 | 同一個 `startServer`（acct 旗標） | `connectTo(…, acctPort())` | 同上 |
+| 8088 | 檔案傳輸 | `HiBAFileTransferServer` | `FileTransferClient`（含反向 SSH 通道） | `ObjectEncoder` → `ObjectDecoder` → handler |
+
+- 每則 HiBA 訊息已有 TPM 簽章（`MessageTPMSignHandler` → `SignedMessage`，RSA-2048、SHA256withRSA），
+  收端以鏈上公鑰驗證（`MessageTPMVerifyHandler`，成功後設定 `PEER_EK_FINGERPRINT`）。**防竄改、防冒充，但內容是明文。**
+- 簽章沒有綁定連線：簽好的訊息可以被別人轉送到別的連線上。
+- 同一組 pipeline 在 `HiBANetwork` 裡複製了 4 份（`:241`、`:417`、`:740`、`:868`）。
+- `netty-all` 4.1.107（有 `SslHandler`、`OptionalSslHandler`）、Java 21、`bcprov` 1.76（web3j 另帶進舊版 BouncyCastle，不能再加 `bcpkix`）。
+
+## 2. 設計
+
+### 2.1 TLS 金鑰與 TPM 聲明
+
+1. **每次啟動產生一把新的 TLS 金鑰**（EC P-256），只在記憶體，不寫硬碟；自行組 DER 產生最精簡的自簽憑證。
+2. **TPM 聲明**：啟動時用 TPM 簽章金鑰 `0x81000001` 簽一次：
+   `HIBA-TLS-BINDING v1 | EK | TLS 公鑰（SPKI）的 SHA-256 | 產生時間 | 有效期限`。
+   聲明本身可以公開；別人拿到也沒用，因為沒有對應的 TLS 私鑰。
+3. **雙向 TLS（TLS 1.3）**：兩端都出示憑證；TLS 層不檢查憑證鏈（自簽），身分交給下一步。
+
+### 2.2 連線建立後的身分確認
+
+TLS 握手完成後，雙方的**第一則訊息**是 `TlsIdentityProof`（EK、TLS 公鑰雜湊、時間、TPM 簽章）。收到的一方檢查：
+
+| 檢查 | 防什麼 |
+|---|---|
+| 聲明裡的 TLS 公鑰雜湊 ＝ 握手時對方憑證的公鑰雜湊 | 中間人轉送別人的聲明（他沒有那把 TLS 私鑰） |
+| TPM 簽章可用鏈上這個 EK 的公鑰驗證（沿用 `getPublicKeyWithCache`、`LastKnownKeyStore`） | 偽造身分 |
+| EK 在鏈上是啟用狀態、聲明沒過期 | 被撤銷的設備、舊聲明 |
+
+通過後把 EK 記在連線上（沿用 `PEER_EK_FINGERPRINT`）。**之後這條連線上每則 `SignedMessage` 的 `deviceId` 都必須等於這個 EK**，
+否則拒絕：訊息簽章從此綁定在連線上，別人簽的訊息不能被塞進這條連線。
+
+### 2.3 涵蓋範圍
+
+| 連線 | C1 處理 |
+|---|---|
+| 8091、8093（4 份 pipeline ＋ Traceroute） | ✔ 先把 4 份 pipeline 的前段抽成同一個方法，再加 TLS |
+| 8088 檔案傳輸（含經反向 SSH 通道） | ✔ |
+| 8092 HTTP（狀態頁、`/dist`） | ✘ 完整性由 G 處理；狀態頁之後再評估 HTTPS |
+| 9081 NTP（`ServerSocket`）、8095 Validator HTTP | ✘ 另列；8095 改走 Netty 後可關閉 |
+| Besu 8545 | ✘ 改成各站點本機（鏈 1～3） |
+
+### 2.4 分階段換版
+
+自動更新讓節點在不同時間換版，所以用 env.json `TransferSecurity.channelTls` 分階段（程式內有預設值，節點 env.json 不會被覆寫）：
+
+| 值 | 伺服器端 | 用戶端 | 身分確認失敗時 |
+|---|---|---|---|
+| `off` | 只收明文 | 明文 | — |
+| `accept`（新版預設） | **明文、TLS 都收**（`OptionalSslHandler`） | 明文 | 寫 log，不斷線 |
+| `prefer` | 明文、TLS 都收 | **TLS** | 寫 log，不斷線 |
+| `enforce` | **只收 TLS** | TLS | 斷線 |
+
+換版順序：部署新版（全部 `accept`）→ 全部節點換版後改 `prefer`，看 log 沒有失敗 → 改 `enforce`。
+跨網路的連線（`CrossSite.isWan`）可以先單獨改 `enforce`。
+
+### 2.5 不做的事
+
+- 不使用憑證中心、不在硬碟保存 TLS 私鑰。
+- TLS 私鑰不放在 TPM（JDK 的 TLS 無法直接用 tpm2-tools 的金鑰）；由「每次啟動新產生＋TPM 聲明＋有效期限」限制風險。
+- C2（`clients`、`reverseChannelList`、broker 清單改用 EK）不在 C1。
+
+## 3. 要改的檔案（預計）
+
+| 檔案 | 改什麼 |
+|---|---|
+| （不加依賴） | 自簽憑證自行組 DER；bcpkix 會和 web3j 帶進的舊版 BouncyCastle 衝突 |
+| `security/TlsIdentity`（新） | 產生 TLS 金鑰與自簽憑證、TPM 聲明、建立 Netty `SslContext` |
+| `security/TlsIdentityHandler`（新） | 送出與驗證 `TlsIdentityProof`、檢查 `deviceId` ＝ 連線 EK |
+| `message_hiba/TlsIdentityProof`（新） | 聲明訊息 |
+| `security/TransferSecurityConfig` | `channelTls` 模式 |
+| `sdns/HiBANetwork` | 4 份 pipeline 的前段抽成同一個方法並加 TLS |
+| `mService/multicast/Traceroute` | 同上 |
+| `sdns/HiBAFileTransferServer`、`FileTransferClient` | 加 TLS 與身分確認 |
+| `handlers/MessageTPMVerifyHandler` | `deviceId` 與連線 EK 一致的檢查 |
+| 測試 | 自簽憑證與聲明、聲明與憑證不符、他人 EK、各模式的接受與拒絕、明文與 TLS 混合 |
+
+## 4. 測試計畫（實機）
+
+| # | 情境 | 預期 |
+|---|---|---|
+| C-1 | 部署新版（`accept`） | 拓撲、getFile、M1 簽章與更新前相同 |
+| C-2 | 173、141 改 `prefer` | 兩台之間的連線 log 顯示 TLS 與 `TLS identity verified … EK …`；其他節點照常 |
+| C-3 | 全部 `prefer` | 所有連線都是 TLS；X3 跨網路 getFile 成功 |
+| C-4 | 用 tcpdump 看 8091、8088 | 看不到明文（之前看得到 `GSLAB` 標頭與類別名稱） |
+| C-5 | 全部 `enforce`，用舊版或明文工具連 8091 | 被拒 |
+| C-6 | 偽造：用別台的 TPM 聲明搭配自己的 TLS 金鑰 | 公鑰雜湊不符，斷線 |
+
+## 5. 實機結果（2026-12-01，jar `48b4babd`）
+
+| # | 結果 | 紀錄 |
+|---|---|---|
+| C-1 | ✅ | 5 台換版後拓撲不變（173 根；141、205、11 在 173 下；12 在 11 下）；173 getFile `success:true`；各台 log `channelTls=accept`、`New TLS key … bound to EK …` |
+| C-2 | ✅ | 173、141 改 `prefer`：141 `Verified peer /192.168.1.173:8091 as EK 621EB343…`；173 `Verified peer /192.168.1.141:32900 as EK 42BD3E6B…`；173 主動連 205（`accept`）與 Pi `192.168.1.62:8091`（`accept`）也走 TLS 並驗證成功（EK 7C55477C…、1C24F3B4…），證明 `accept` 伺服器能接 TLS 用戶端；141 getFile `success:true`（8088 走 TLS，同一 EK 第二次驗證只寫 debug）；無 `Would reject` |
+| C-3 | 進行中 | 全部 `prefer`，5 台 `Would reject` 都是 0。依序重啟後 10.10.2.x 網段改由 12 當 broker（12 在 173 下、11 在 12 下，屬正常選舉）。每段都互相驗證：173↔12（173 看到的來源是 NAT 位址 192.168.1.132）、12↔11、12→Pi、141/205↔173。**11 的 getFile 失敗**：12 每 17 秒重連 173 一次（見下） |
+
+**C-3 發現的問題（與 TLS 無關）：** 下層 broker 連上層的流程是「建 TCP 連線 → 送 LoginMessage → 建反向 SSH 通道 → 才把連線交給心跳執行緒」。
+a5cbe7d 讓建通道固定約 6 秒（2 秒＋最多 4 秒確認 ssh 沒結束），173 對區網位址（192.168.1.132）3 秒沒收到心跳就關連線，
+同時刪掉 12 剛登記的反向通道（`Leave Group`）；12 再過 11 秒（跨網路的心跳門檻）判定 `Broker Lost`，重來一輪。
+結果：173 轉發給 12 時 `reverseChannelList` 查不到 → NPE；M1 收不到 11、12 的簽章（`default 3/6 (need 4)`）。
+R1（X3）沒遇到，因為 173 看到的是公網位址，心跳門檻較長。修正：先指定 `brokerChannel` 再建通道（三條路徑都改）。
+
+修正版 jar `d2d403b0` 部署後：5 台都換版、`prefer` 保留，拓撲回到 11 為 broker（在 173 下）、12 在 11 下；
+從最底層節點送 getFile `success:true`（經 12 → 11 → 173 兩段 TLS 與反向通道，且 M1 授權通過）。
+173 換版後 11 只登記一次反向通道，不再出現 17 秒一輪的 `Leave Group`。**C-3 通過。**
+
+| # | 結果 | 紀錄 |
+|---|---|---|
+| C-4 | ✅ | 在 173 用 `tcpdump -A` 抓 8091、8093、8088 共 60 秒（1099 個封包，其中 8088 36 個），同時從 205 送 getFile（141 → 173:8088 → 205）：`GSLAB`、`org.gslab`、`wallet` 都 0 次；173 收到 73 bytes 的檔案。送往 11、12 的部分走反向 SSH 通道，本來就加密 |
+
+| C-5 | ✅ | Pi 與 5 台都改 `enforce` 後 5 台 online、拓撲不變（173 根；141、205、11 在 173 下；12 在 11 下）；173 重新驗證 141、205、11（NAT 位址 192.168.1.132）、Pi。從 141 用明文連 173：8088 送未簽章檔案（`FileTransferProbe`，在 `/tmp` 讀不到 env.json → 明文用戶端）結果 `rejected`，173 沒有建立 `/tmp/hiba_probe`；8091 送 `GSLAB-plaintext` 也被拒。173 log：`[TLS] Handshake with /192.168.1.141:… failed: NotSslRecordException` 各一筆；之後從 205 送 getFile `success:true` |
+| C-6 | ✅（單元測試） | 實機要另寫偽造工具；以 `ChannelTlsTest.relayedProofIsRejected`（別台的聲明搭配自己的 TLS 金鑰 → 公鑰雜湊不符）、`tamperedProofIsRejected`、`unregisteredEkIsRejected`、`enforceRejectsUnregisteredPeer`（實際 loopback 連線被斷）驗證 |
+
+> 註：在**根 broker 本機**送 getFile 不會傳檔：173 看到同層資源有 `wallet_test.txt` 就「本機直接執行」，本機沒有檔案，
+> 結果 `transferred=false` 但 HTTP 仍回 `success:true`（原本就有，與 TLS 無關，另列待修）。實測請從一般節點送。

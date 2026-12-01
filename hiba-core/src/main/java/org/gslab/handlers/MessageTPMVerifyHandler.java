@@ -266,6 +266,27 @@ public class MessageTPMVerifyHandler extends SimpleChannelInboundHandler<Message
                 log.debug(
                         "Signature verification successful! Device: {}...", truncate(signedMessage.getDeviceId(), 16));
 
+                // TLS 身分確認過的連線：每則訊息都必須是那台設備簽的（簽章綁定在連線上，
+                // 別台簽好的訊息不能被塞進這條連線）
+                String tlsEk = ctx.channel().attr(org.gslab.security.ChannelTls.TLS_PEER_EK).get();
+                if (tlsEk != null && !tlsEk.equalsIgnoreCase(signedMessage.getDeviceId())) {
+                    if (org.gslab.security.ChannelTls.mode() == org.gslab.security.ChannelTls.Mode.ENFORCE) {
+                        log.warn(
+                                "[TLS] Rejected message signed by {} on a connection verified as {}",
+                                truncate(signedMessage.getDeviceId(), 16),
+                                truncate(tlsEk, 16));
+                        handleVerificationFailure(
+                                ctx,
+                                MessageVerificationResult.failure(
+                                        MessageVerificationResult.ErrorCode.SIGNATURE_INVALID));
+                        return;
+                    }
+                    log.warn(
+                            "[TLS] Would reject message signed by {} on a connection verified as {}",
+                            truncate(signedMessage.getDeviceId(), 16),
+                            truncate(tlsEk, 16));
+                }
+
                 // 6. 反序列化原始 Message
                 Message originalMessage = deserializeMessage(messageData);
                 log.debug(

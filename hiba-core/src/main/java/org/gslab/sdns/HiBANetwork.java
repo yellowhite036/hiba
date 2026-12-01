@@ -11,6 +11,7 @@ import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.ChannelInitializer;
 import io.netty.channel.ChannelOption;
+import io.netty.channel.ChannelPipeline;
 import io.netty.channel.SimpleChannelInboundHandler;
 import io.netty.channel.nio.NioEventLoopGroup;
 import io.netty.channel.socket.nio.NioServerSocketChannel;
@@ -39,6 +40,7 @@ import java.util.function.Supplier;
 import org.gslab.App;
 import org.gslab.SdnNetwork;
 import org.gslab.authorization.AuthorizationService;
+import org.gslab.security.ChannelTls;
 import org.gslab.security.FileTransferAuth;
 import org.gslab.util.AESUtil;
 import org.gslab.util.CPUUsageRate;
@@ -229,6 +231,8 @@ public class HiBANetwork implements SdnNetwork {
         AuthorizationService.init(tpmDeviceRegistryService);
         // 檔案傳輸（8088）的傳送端簽章驗證用鏈上公鑰
         FileTransferAuth.init(tpmDeviceRegistryService);
+        // 節點之間連線的 TLS 與 TPM 身分綁定（C1）
+        ChannelTls.init(tpmDeviceRegistryService);
 
         clientBootstrap = new Bootstrap()
                 .group(clientWorker)
@@ -238,26 +242,7 @@ public class HiBANetwork implements SdnNetwork {
                         new ChannelInitializer<>() { // 創建一個通道的初始化對象
                             @Override
                             protected void initChannel(Channel channel) {
-                                channel.pipeline().addLast(new HiBAFrameDecoder());
-                                channel.pipeline().addLast(new MessageCodec());
-
-                                // TPM 驗證 Handler（驗證接收到的 SignedMessage）
-                                channel.pipeline()
-                                        .addLast(
-                                                "tpmVerify",
-                                                new MessageTPMVerifyHandler(
-                                                        HiBAInitial.tpmVerificationMode,
-                                                        tpmDeviceRegistryService,
-                                                        MessageVerificationConfig.defaultConfig(),
-                                                        NonceValidator.getInstance(),
-                                                        HiBAInitial.tpmSignatureVerification,
-                                                        HiBAInitial.rejectUnsignedMessages));
-                                // TPM 簽章 Handler（將 Message 包裝成 SignedMessage）
-                                channel.pipeline()
-                                        .addLast(
-                                                "tpmSign",
-                                                new MessageTPMSignHandler(
-                                                        HiBAInitial.tpmService, HiBAInitial.tpmSignatureVerification));
+                                addProtocolHandlers(channel, false); // TLS、解碼、TLS 身分確認、TPM 驗證與簽章
 
                                 channel.pipeline().addLast(new ChannelInboundHandlerAdapter() {
                                     @Override
@@ -266,9 +251,9 @@ public class HiBANetwork implements SdnNetwork {
                                         // 連線至TopNetwork後,
                                         // 執行以下
                                         localServerHost = LOCAL_IP;
-                                        ctx.channel()
-                                                .writeAndFlush(new GetBrokerNameMessage())
-                                                .await(); // 詢問broker名子, 並等待
+                                        // 不能在這裡 await：用了 TLS 時，訊息要等對方身分確認後才送出，
+                                        // 在 event loop 上等待會丟出 BlockingOperationException（送出順序不變）
+                                        ctx.channel().writeAndFlush(new GetBrokerNameMessage()); // 詢問broker名子
                                         ctx.channel()
                                                 .writeAndFlush(new LoginMessage(
                                                         localName, localServerHost, HIBA_PORT)); // 登入broker
@@ -321,6 +306,8 @@ public class HiBANetwork implements SdnNetwork {
                 .build();
         tpmDeviceRegistryService.warnIfAdminKeyAsync();
         FileTransferAuth.init(tpmDeviceRegistryService);
+        // 節點之間連線的 TLS 與 TPM 身分綁定（C1）
+        ChannelTls.init(tpmDeviceRegistryService);
 
         // 節點狀態頁（/nodes、/api/nodes）只在 accounting server 上啟用
         NodeStatusRegistry.get().enable(HiBAInitial.nodeName, tpmDeviceRegistryService);
@@ -400,6 +387,35 @@ public class HiBANetwork implements SdnNetwork {
     }
 
     /**
+     * HiBA 協定（8091、8093）pipeline 的前段，伺服器與用戶端共用：
+     * TLS（依 TransferSecurity.channelTls）→ 解碼 → TLS 身分確認 → TPM 驗證 → TPM 簽章。
+     * 以前同樣的內容複製在 4 個地方。
+     */
+    private void addProtocolHandlers(Channel channel, boolean server) {
+        ChannelPipeline p = channel.pipeline();
+        p.addLast(new HiBAFrameDecoder());
+        p.addLast(new MessageCodec());
+        ChannelTls.installIdentityCheck(p);
+        // TPM 驗證 Handler（驗證接收到的 SignedMessage）
+        p.addLast(
+                "tpmVerify",
+                new MessageTPMVerifyHandler(
+                        HiBAInitial.tpmVerificationMode,
+                        tpmDeviceRegistryService,
+                        MessageVerificationConfig.defaultConfig(),
+                        NonceValidator.getInstance(),
+                        HiBAInitial.tpmSignatureVerification,
+                        HiBAInitial.rejectUnsignedMessages));
+        // TPM 簽章 Handler（將 Message 包裝成 SignedMessage）
+        p.addLast("tpmSign", new MessageTPMSignHandler(HiBAInitial.tpmService, HiBAInitial.tpmSignatureVerification));
+        if (server) {
+            ChannelTls.installServer(p);
+        } else {
+            ChannelTls.installClient(p);
+        }
+    }
+
+    /**
      * @param acctPipeline true：accounting server 的連線（下層 broker 的 acct 連線、狀態報告、讓位通知）；
      *     專用的 accounting server 上兩個 port 都是 true
      * @return 關閉這個 server 用
@@ -414,25 +430,7 @@ public class HiBANetwork implements SdnNetwork {
                     @Override
                     protected void initChannel(NioSocketChannel channel) { // Netty服務初始化
                         // 新增編解碼
-                        channel.pipeline().addLast(new HiBAFrameDecoder());
-                        channel.pipeline().addLast(new MessageCodec());
-                        // TPM 驗證 Handler（驗證接收到的 SignedMessage）
-                        channel.pipeline()
-                                .addLast(
-                                        "tpmVerify",
-                                        new MessageTPMVerifyHandler(
-                                                HiBAInitial.tpmVerificationMode,
-                                                tpmDeviceRegistryService,
-                                                MessageVerificationConfig.defaultConfig(),
-                                                NonceValidator.getInstance(),
-                                                HiBAInitial.tpmSignatureVerification,
-                                                HiBAInitial.rejectUnsignedMessages));
-                        // TPM 簽章 Handler（將 Message 包裝成 SignedMessage）
-                        channel.pipeline()
-                                .addLast(
-                                        "tpmSign",
-                                        new MessageTPMSignHandler(
-                                                HiBAInitial.tpmService, HiBAInitial.tpmSignatureVerification));
+                        addProtocolHandlers(channel, true); // TLS、解碼、TLS 身分確認、TPM 驗證與簽章
                         channel.pipeline()
                                 .addLast(
                                         new SimpleChannelInboundHandler<LoginMessage>() { // 處理連線進來的Node
@@ -737,25 +735,7 @@ public class HiBANetwork implements SdnNetwork {
                 .handler(new ChannelInitializer<>() {
                     @Override
                     protected void initChannel(Channel channel) {
-                        channel.pipeline().addLast(new HiBAFrameDecoder());
-                        channel.pipeline().addLast(new MessageCodec());
-                        // TPM 驗證 Handler（驗證接收到的 SignedMessage）
-                        channel.pipeline()
-                                .addLast(
-                                        "tpmVerify",
-                                        new MessageTPMVerifyHandler(
-                                                HiBAInitial.tpmVerificationMode,
-                                                tpmDeviceRegistryService,
-                                                MessageVerificationConfig.defaultConfig(),
-                                                NonceValidator.getInstance(),
-                                                HiBAInitial.tpmSignatureVerification,
-                                                HiBAInitial.rejectUnsignedMessages));
-                        // TPM 簽章 Handler（將 Message 包裝成 SignedMessage）
-                        channel.pipeline()
-                                .addLast(
-                                        "tpmSign",
-                                        new MessageTPMSignHandler(
-                                                HiBAInitial.tpmService, HiBAInitial.tpmSignatureVerification));
+                        addProtocolHandlers(channel, false); // TLS、解碼、TLS 身分確認、TPM 驗證與簽章
                         channel.pipeline().addLast(new ChannelInboundHandlerAdapter() {
 
                             @Override
@@ -865,25 +845,7 @@ public class HiBANetwork implements SdnNetwork {
                 .handler(new ChannelInitializer<>() {
                     @Override
                     protected void initChannel(Channel channel) {
-                        channel.pipeline().addLast(new HiBAFrameDecoder());
-                        channel.pipeline().addLast(new MessageCodec()); // 先設置用戶定義的 handlers，再設置發送邏輯
-                        // TPM 驗證 Handler（驗證接收到的 SignedMessage）
-                        channel.pipeline()
-                                .addLast(
-                                        "tpmVerify",
-                                        new MessageTPMVerifyHandler(
-                                                HiBAInitial.tpmVerificationMode,
-                                                tpmDeviceRegistryService,
-                                                MessageVerificationConfig.defaultConfig(),
-                                                NonceValidator.getInstance(),
-                                                HiBAInitial.tpmSignatureVerification,
-                                                HiBAInitial.rejectUnsignedMessages));
-                        // TPM 簽章 Handler（將 Message 包裝成 SignedMessage）
-                        channel.pipeline()
-                                .addLast(
-                                        "tpmSign",
-                                        new MessageTPMSignHandler(
-                                                HiBAInitial.tpmService, HiBAInitial.tpmSignatureVerification));
+                        addProtocolHandlers(channel, false); // TLS、解碼、TLS 身分確認、TPM 驗證與簽章
                         if (initializer != null) {
                             initializer.initial(channel);
                         }
@@ -1180,6 +1142,13 @@ public class HiBANetwork implements SdnNetwork {
                                                 String reConnectionTime = response.getConnectionTime();
                                                 Integer port = response.getPort();
                                                 String plaintext = AESUtil.decryptAES(pubKey, reConnectionTime);
+                                                if (connectFuture.isSuccess()) {
+                                                    // 先交給心跳執行緒再建 SSH 通道（見 associateConfiguredUpper）
+                                                    if (brokerChannel != null && brokerChannel != connectFuture.channel()) {
+                                                        brokerChannel.close();
+                                                    }
+                                                    brokerChannel = connectFuture.channel();
+                                                }
                                                 if (setChannelPubKey(plaintext)) {
                                                     if (createReverseChannel(brokerDeviceName, brokerIP, port)) {
                                                         logger.atInfo().log(
@@ -1202,10 +1171,6 @@ public class HiBANetwork implements SdnNetwork {
                                                             - MulticastController.startMulticastTime;
                                                     logger.atInfo().log("> 連線總計耗時: {} sec.", timeConsuming / 1000.00);
 
-                                                    if (brokerChannel != null) {
-                                                        brokerChannel.close();
-                                                    }
-                                                    brokerChannel = connectFuture.channel();
                                                     resetEvent = true;
                                                     break;
                                                 }
@@ -1300,6 +1265,13 @@ public class HiBANetwork implements SdnNetwork {
                                     String reConnectionTime = response.getConnectionTime();
                                     Integer port = response.getPort();
                                     String plaintext = AESUtil.decryptAES(pubKey, reConnectionTime);
+                                    if (connectFuture.isSuccess()) {
+                                        // 先交給心跳執行緒再建 SSH 通道（見 associateConfiguredUpper）
+                                        if (brokerChannel != null && brokerChannel != connectFuture.channel()) {
+                                            brokerChannel.close();
+                                        }
+                                        brokerChannel = connectFuture.channel();
+                                    }
                                     if (setChannelPubKey(plaintext)) {
                                         logger.atDebug().log("Set channel PubKey success.");
                                         logger.atDebug().log(
@@ -1327,10 +1299,6 @@ public class HiBANetwork implements SdnNetwork {
                                                 - MulticastController.startMulticastTime;
                                         logger.atInfo().log("> 連線總計耗時: {} sec.", timeConsuming / 1000.00);
 
-                                        if (brokerChannel != null) {
-                                            brokerChannel.close();
-                                        }
-                                        brokerChannel = connectFuture.channel();
                                         resetEvent = true;
                                         break;
                                     }
@@ -1494,6 +1462,11 @@ public class HiBANetwork implements SdnNetwork {
                         continue;
                     }
                     cs.learn(response.getUpperLayerAddress(), upper, LOCAL_IP);
+                    // 先交給心跳執行緒再建 SSH 通道：建通道要 6 秒，上層在區網內 3 秒沒收到心跳就會關掉這條連線
+                    if (brokerChannel != null) {
+                        brokerChannel.close();
+                    }
+                    brokerChannel = connectFuture.channel();
                     Integer port = response.getPort();
                     String plaintext = AESUtil.decryptAES(response.getPubKey(), response.getConnectionTime());
                     if (setChannelPubKey(plaintext)
@@ -1505,10 +1478,6 @@ public class HiBANetwork implements SdnNetwork {
                                 port);
                         usingPort.add(String.valueOf(port));
                     }
-                    if (brokerChannel != null) {
-                        brokerChannel.close();
-                    }
-                    brokerChannel = connectFuture.channel();
                     logger.atInfo().log(
                             "[CrossSite] Connected to upper broker {} (it reports address {})",
                             upper,

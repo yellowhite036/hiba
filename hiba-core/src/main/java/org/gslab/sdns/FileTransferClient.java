@@ -21,6 +21,7 @@ import org.gslab.message_hiba.FileTransferClientHandler;
 import org.gslab.message_hiba.FileTransferFormat;
 import org.gslab.message_hiba.FileTransferResult;
 import org.gslab.model.RequestId;
+import org.gslab.security.ChannelTls;
 import org.gslab.security.FileTransferAuth;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -157,15 +158,13 @@ public class FileTransferClient {
 
                         @Override
                         protected void initChannel(Channel channel) {
-                            // String cChatPath = HiBAInitial.SSLPath + "/clientStore.jks";
-                            // SSLEngine engine = SslContextFactory.getClientContext(cChatPath).createSSLEngine();
-                            // engine.setUseClientMode(true);
-                            // channel.pipeline().addLast("ssl", new SslHandler(engine));
-
                             channel.pipeline().addLast(new ObjectEncoder());
                             channel.pipeline()
                                     .addLast(new ObjectDecoder(ClassResolvers.weakCachingConcurrentResolver(null)));
+                            // TLS 與 TPM 身分確認（TransferSecurity.channelTls，見 ChannelTls）
+                            ChannelTls.installIdentityCheck(channel.pipeline());
                             channel.pipeline().addLast(handler);
+                            ChannelTls.installClient(channel.pipeline());
                         }
                     });
             // 跨網路：私有位址改連對應的位址（見 CrossSite）

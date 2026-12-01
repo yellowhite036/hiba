@@ -12,6 +12,7 @@ import io.netty.handler.codec.serialization.ClassResolvers;
 import io.netty.handler.codec.serialization.ObjectDecoder;
 import io.netty.handler.codec.serialization.ObjectEncoder;
 import java.nio.file.Path;
+import org.gslab.security.ChannelTls;
 import org.gslab.security.ReceivePathPolicy;
 import org.gslab.security.TransferSecurityConfig;
 import org.slf4j.Logger;
@@ -54,7 +55,10 @@ public class HiBAFileTransferServer implements Runnable {
                             channel.pipeline()
                                     .addLast(new ObjectDecoder(
                                             cfg.maxChunkBytes(), ClassResolvers.weakCachingConcurrentResolver(null)));
+                            // TLS 與 TPM 身分確認（TransferSecurity.channelTls，見 ChannelTls）
+                            ChannelTls.installIdentityCheck(channel.pipeline());
                             channel.pipeline().addLast(new FileTransferServerHandler(cfg, policy));
+                            ChannelTls.installServer(channel.pipeline());
                         }
                     });
 
