@@ -294,6 +294,26 @@ HiBA 的連線一律由下層主動連上層，所以簽章請求改為沿既有
 **結果：通過。** 不需要登記 Validator；不參與的設備用 suspend 排除。節點重啟後約 1 分鐘才會重新連上並參與簽章。
 「非 Validator 自動沿用上層網域」這次 5 台都是 Validator，實機沒有測到，只有單元測試涵蓋。
 
+### X4 送任務只接受本機、allowedServices 警告（2026-12-01，jar `f79b5889`，commit `026131d`）
+
+原本 8092 對所有網卡開放、不驗證來源：區網任何人都能讓節點發起任務，節點再照正常流程拿到 M1 多簽（confused deputy）。
+改成 `NodeStatusHttp` 沒處理的 POST（＝送任務）只接受本機連線；enforce 模式下 `allowedServices` 是空的時啟動警告。
+
+| # | 情境 | 結果 |
+|---|---|---|
+| X4-1 | 在 173 本機送 getFile | `"success":true` |
+| X4-2 | 在 Pi 對 `192.168.1.173:8092` 送 getFile | 回 403：`Tasks are accepted from this machine only; run the request on the node itself (curl http://localhost:8092/)`；173 log：`Rejected task request from /192.168.1.62:39170` |
+| X4-3 | 173 啟動 log、`/auth/status` | `[Auth] Authorization.allowedServices is empty in enforce mode …`；`{"mode":"enforce","allowedServices":[],"unrestrictedServices":true,…}` |
+| X4-4 | 狀態頁、自動更新（`/api/*`、`/dist`） | 5 台都自動換成 `f79b5889` 並上線，拓撲恢復（173 根 broker；141、205、11 在 173 下；12 在 11 下） |
+
+**結果：通過。** 要從別台電腦下任務，請 ssh 進節點在本機送（或用 `deploy/hiba_ctl.sh task`）。
+
+部署時遇到的問題（與本修改無關）：
+- 執行 VM 的 Windows 主機 Wi-Fi 品質很差（到路由器掉包 50%、平均 750 ms），節點下載新版 jar 只有每秒數十 KB，
+  下載中途網路中斷時自動更新卡住不再排程（計時器 NEXT 為 `-`），需 `systemctl stop hiba-autoupdate.service` 後手動執行。
+  換 USB Wi-Fi 網卡後 VMware 的 VMnet0 變成 Host-only，所有橋接的 VM 斷網；改回 Bridged 並指定網卡後恢復。
+- 自動更新的下載沒有整體時限，之後補上。`HEAD /dist/…` 會落到送任務的檢查而回 403（只影響 HEAD，自動更新用 GET）。
+
 ## 5. 尚未測試
 
 | 項目 | 說明 |
@@ -305,7 +325,8 @@ HiBA 的連線一律由下層主動連上層，所以簽章請求改為沿既有
 
 - Broker 每分派一個任務，都要等到簽章收齊或逾時（`signTimeoutMs`，預設 3000 ms）才送出。
 - 任務內容雜湊是對任務 Map 的標準化字串計算。若 Map 中有物件沒有實作 `toString`，兩端算出的值會不同，log 會出現 `task content does not match certificate`。
-- jar 自動更新目前沒有簽章保護：accounting server 被入侵時，可推送新版 jar 繞過本機制（M2 處理）。
+- jar 自動更新目前沒有簽章保護：accounting server 被入侵時，可推送新版 jar 繞過本機制（G 處理，見 `TARGET_ARCHITECTURE.md`）。
+- Validator 只看得到任務雜湊，不審核任務內容；任務發起者（誰叫 broker 發的）沒有驗證，目前只限制為本機送出（M1 第二版處理）。
 - Validator 名單目前由管理員維護（M1）；改由網域投票決定是之後的里程碑。
 - 網域過半數：網域內 Validator 斷線超過一半時，該網域的任務會被拒（刻意設計，避免惡意切斷降低門檻）；計畫性停機請先 `suspend`。
   只有 1 台 Validator 的網域，門檻是 1，等於該台可單獨授權，網域至少應有 3 台。
