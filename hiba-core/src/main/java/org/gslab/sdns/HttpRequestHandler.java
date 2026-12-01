@@ -93,6 +93,13 @@ public class HttpRequestHandler extends SimpleChannelInboundHandler<FullHttpRequ
         return new EmbeddedChannel();
     }
 
+    /** 送任務的連線是否來自本機（127.0.0.0/8、::1） */
+    static boolean isLocalCaller(java.net.SocketAddress remote) {
+        return remote instanceof java.net.InetSocketAddress a
+                && a.getAddress() != null
+                && a.getAddress().isLoopbackAddress();
+    }
+
     @Override
     protected void channelRead0(ChannelHandlerContext ctx, FullHttpRequest request) throws Exception {
         // Generate requestId first - never null from this point
@@ -101,6 +108,24 @@ public class HttpRequestHandler extends SimpleChannelInboundHandler<FullHttpRequ
         try {
             // 節點狀態頁（GET /nodes、/api/nodes，只在 accounting server 上）
             if (NodeStatusHttp.handle(ctx, request)) {
+                return;
+            }
+
+            // 到這裡的都是「送任務」：只接受本機。以前區網（X3 時連公網）任何人都能讓這台節點發起任務，
+            // 節點再照正常流程拿到 M1 多簽。狀態頁、/api/*、/dist 在上面已處理，不受影響。
+            // 用 Netty 連線的實際來源位址判斷，不看 HTTP 標頭
+            if (!isLocalCaller(ctx.channel().remoteAddress())) {
+                logger.atWarn()
+                        .addKeyValue("remoteAddress", ctx.channel().remoteAddress())
+                        .addKeyValue("uri", request.uri())
+                        .log("Rejected task request from {}: tasks are accepted from this machine only",
+                                ctx.channel().remoteAddress());
+                sendErrorResponse(
+                        ctx,
+                        HttpResponseStatus.FORBIDDEN,
+                        "Tasks are accepted from this machine only; run the request on the node itself (curl http://localhost:"
+                                + HiBAInitial.HTTP_REQUEST_PORT + "/)",
+                        requestId);
                 return;
             }
 

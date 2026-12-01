@@ -90,6 +90,11 @@ public final class AuthorizationService {
             return;
         }
         log.info("[Auth] Multi-validator authorization enabled: {}", cfg);
+        if (s.unrestrictedServices()) {
+            log.warn("[Auth] Authorization.allowedServices is empty in enforce mode: this validator signs requests for"
+                    + " ANY service. List the services it may approve in env.json (an empty list will mean"
+                    + " deny-all once settings are synced with approval, G2)");
+        }
         s.server = new ValidatorSignServer(s, cfg.getValidatorPort());
         s.server.start();
     }
@@ -106,6 +111,16 @@ public final class AuthorizationService {
 
     public AuthorizationConfig.Mode mode() {
         return config.getMode();
+    }
+
+    /** enforce 模式下 allowedServices 是空的：任何服務都會簽（之後 G2 改成空＝全部拒絕） */
+    boolean unrestrictedServices() {
+        return config.getMode() == AuthorizationConfig.Mode.ENFORCE
+                && config.getAllowedServices().isEmpty();
+    }
+
+    java.util.List<String> allowedServices() {
+        return config.getAllowedServices();
     }
 
     public boolean isEnabled() {

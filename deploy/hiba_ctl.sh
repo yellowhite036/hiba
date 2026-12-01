@@ -1,0 +1,284 @@
+#!/bin/bash
+# HiBA 單機操作：在一台電腦（Windows 的 Git Bash、或 Pi）對所有節點下指令、部署、測試。
+# 全部走 SSH，不經過 HiBA 本身：HiBA 裡不提供「在別台執行指令」的服務（見 docs/TARGET_ARCHITECTURE.md）。
+#
+# 第一次使用：
+#   1. 改 deploy/hiba_nodes.conf（每台的帳號、位址）
+#   2. bash deploy/hiba_ctl.sh keys     把這台電腦的 SSH 公鑰裝到每台（每台輸入一次登入密碼）
+#   3. bash deploy/hiba_ctl.sh check    確認每台都能不用密碼登入
+#
+# 指令（<節點> 可以是名稱、用逗號分隔的多台，或 all＝除了 pi 以外的所有節點）：
+#   check                         每台能不能不用密碼登入、HiBA 是否在執行、jar 版本
+#   keys                          把本機公鑰（沒有就產生）裝到每台的 ~/.ssh/authorized_keys
+#   status                        節點狀態頁摘要（在線、角色、上層、版本），在 pi 上查
+#   run  <節點> '<指令>'           在節點上執行
+#   sudo <節點> '<指令>'           用 sudo 執行（會在終端機要求輸入該台的 sudo 密碼）
+#   restart <節點>                 重啟 hiba.service
+#   log  <節點> '<grep 字串>' [行數]  看 hiba.log 符合的訊息（附台灣時間），預設 10 行
+#   task <節點> getFile <檔名>     在該節點本機送任務（8092 只接受本機）
+#   task <節點> '<JSON>'           送任意任務
+#   deploy [--tests 類別,類別] [--check 字串]...
+#                                 打包本機原始碼 → 傳到 pi → 編譯與單元測試 → deploy_acct.sh → 等所有節點換版
+#   wait [秒數]                    等所有在線節點換成 pi 上的新版（預設最多 600 秒）
+#
+# 例：
+#   bash deploy/hiba_ctl.sh run all 'uptime'
+#   bash deploy/hiba_ctl.sh log 173 'Rejected task request' 3
+#   bash deploy/hiba_ctl.sh task 173 getFile wallet_test.txt
+#   bash deploy/hiba_ctl.sh deploy --check 'tasks are accepted from this machine only'
+set -uo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+REPO="$(cd "$SCRIPT_DIR/.." && pwd)"
+CONF="${HIBA_NODES:-$SCRIPT_DIR/hiba_nodes.conf}"
+DEFAULT_TESTS="HttpTaskSourceTest,AuthorizationServiceTest,CrossSiteTest,FileTransferSecurityTest"
+SSH_OPTS=(-o ConnectTimeout=8 -o ServerAliveInterval=15 -o StrictHostKeyChecking=accept-new)
+
+die() { echo "✘ $*" >&2; exit 1; }
+hdr() { printf '\n\033[1m== %s ==\033[0m\n' "$*"; }
+
+[ -f "$CONF" ] || die "找不到節點清單 $CONF"
+
+# ---------------------------------------------------------------------------
+# 節點清單
+declare -A N_TARGET N_PORT N_JUMP
+ORDER=()
+while read -r name target port jump _; do
+    [[ -z "${name:-}" || "$name" == \#* ]] && continue
+    N_TARGET[$name]="$target"
+    N_PORT[$name]="${port:-22}"
+    N_JUMP[$name]="${jump:-}"
+    ORDER+=("$name")
+done < "$CONF"
+[ -n "${N_TARGET[pi]:-}" ] || die "$CONF 裡沒有 pi"
+
+resolve() {  # 節點參數 → 名稱清單
+    local arg="$1" n out=()
+    if [ "$arg" = all ]; then
+        for n in "${ORDER[@]}"; do [ "$n" != pi ] && out+=("$n"); done
+    else
+        IFS=',' read -ra out <<< "$arg"
+        for n in "${out[@]}"; do [ -n "${N_TARGET[$n]:-}" ] || die "清單裡沒有節點「$n」（$CONF）"; done
+    fi
+    printf '%s\n' "${out[@]}"
+}
+
+ssh_args() {  # 名稱 → ssh 參數
+    local n="$1" a=("${SSH_OPTS[@]}" -p "${N_PORT[$n]}")
+    [ -n "${N_JUMP[$n]}" ] && a+=(-J "${N_JUMP[$n]}")
+    printf '%s\n' "${a[@]}" "${N_TARGET[$n]}"
+}
+
+on() {  # on <名稱> [ssh 選項...] -- <遠端指令...>；stdin 照傳
+    local n="$1"; shift
+    local extra=()
+    while [ $# -gt 0 ] && [ "$1" != -- ]; do extra+=("$1"); shift; done
+    [ "${1:-}" = -- ] && shift
+    local a; mapfile -t a < <(ssh_args "$n")
+    ssh "${extra[@]}" "${a[@]}" "$@"
+}
+
+for_nodes() {  # for_nodes <節點參數> <函式>：逐台執行，標出台名
+    local n rc=0 list
+    mapfile -t list < <(resolve "$1") || exit 1
+    [ ${#list[@]} -gt 0 ] || exit 1
+    for n in "${list[@]}"; do
+        hdr "$n (${N_TARGET[$n]})"
+        "$2" "$n" || rc=1
+    done
+    return $rc
+}
+
+# ---------------------------------------------------------------------------
+cmd_check() {
+    local n
+    printf '%-6s %-24s %-8s %-9s %s\n' 名稱 位址 登入 HiBA jar
+    for n in "${ORDER[@]}"; do
+        local out
+        out="$(on "$n" -o BatchMode=yes -- \
+            'printf "%s %s" "$(systemctl is-active hiba.service 2>/dev/null || echo -)" "$(md5sum ~/HiBA/hiba-core-0.0.1.jar 2>/dev/null | cut -c1-8)"' \
+            2>/dev/null)"
+        if [ $? -eq 0 ]; then
+            read -r state md5 <<< "$out"
+            printf '%-6s %-24s %-8s %-9s %s\n' "$n" "${N_TARGET[$n]}" "✔" "${state:--}" "${md5:--}"
+        else
+            printf '%-6s %-24s %-8s\n' "$n" "${N_TARGET[$n]}" "✘ 連不上或要密碼（先跑 keys）"
+        fi
+    done
+}
+
+cmd_keys() {
+    local key="$HOME/.ssh/id_ed25519"
+    if [ ! -f "$key.pub" ]; then
+        echo "本機還沒有 SSH 金鑰，建立 $key（建議設一個金鑰密碼）"
+        mkdir -p "$HOME/.ssh" && ssh-keygen -t ed25519 -f "$key" || die "ssh-keygen 失敗"
+    fi
+    local pub n
+    pub="$(cat "$key.pub")"
+    for n in "${ORDER[@]}"; do
+        hdr "$n (${N_TARGET[$n]})"
+        if on "$n" -o BatchMode=yes -- true </dev/null 2>/dev/null; then
+            echo "  ✔ 已經可以不用密碼登入"
+            continue
+        fi
+        echo "  請輸入 ${N_TARGET[$n]} 的登入密碼："
+        printf '%s\n' "$pub" | on "$n" -- \
+            'umask 077; mkdir -p ~/.ssh && k="$(cat)" && (grep -qxF "$k" ~/.ssh/authorized_keys 2>/dev/null || printf "%s\n" "$k" >> ~/.ssh/authorized_keys) && echo "  ✔ 已安裝公鑰"' \
+            || echo "  ✘ 安裝失敗"
+    done
+    echo; echo "完成後執行：bash $0 check"
+}
+
+cmd_status() {
+    on pi -- python3 - <<'EOF'
+import json, time, urllib.request
+def get(p):
+    return urllib.request.urlopen("http://localhost:8092" + p, timeout=5).read().decode()
+dist = get("/dist/hiba-core-0.0.1.jar.md5").strip()[:8]
+d = json.loads(get("/api/nodes"))
+now = d.get("generatedAt", time.time() * 1000)
+print("pi 提供的 jar：" + dist)
+print("%-14s %-17s %-8s %-7s %-14s %-9s %s" % ("名稱", "IP", "狀態", "角色", "上層", "jar", "最後回報"))
+for n in d["nodes"]:
+    v = (n.get("version") or {}).get("md5", "")[:8]
+    mark = "" if not v or v == dist else "  <- 舊版"
+    print("%-14s %-17s %-8s %-7s %-14s %-9s %ds 前%s" % (
+        n["name"], n["ip"], n["status"], n["role"], n["broker"] or "-", v or "?",
+        (now - n["lastSeen"]) / 1000, mark))
+EOF
+}
+
+cmd_run() {
+    [ $# -ge 2 ] || die "用法：run <節點> '<指令>'"
+    local cmd="$2"
+    _run() { on "$1" -- "$cmd"; }
+    for_nodes "$1" _run
+}
+
+cmd_sudo() {
+    [ $# -ge 2 ] || die "用法：sudo <節點> '<指令>'"
+    local cmd="$2"
+    _sudo() { on "$1" -t -- "sudo bash -c $(printf %q "$cmd")"; }
+    for_nodes "$1" _sudo
+}
+
+cmd_restart() {
+    [ $# -ge 1 ] || die "用法：restart <節點>"
+    _restart() { on "$1" -t -- 'sudo systemctl restart hiba.service && systemctl is-active hiba.service'; }
+    for_nodes "$1" _restart
+}
+
+cmd_log() {
+    [ $# -ge 2 ] || die "用法：log <節點> '<grep 字串>' [行數]"
+    local pat="$2" lines="${3:-10}"
+    _log() {
+        on "$1" -- bash -s -- "$pat" "$lines" <<'EOF'
+grep -a -E -- "$1" ~/HiBA/logs/hiba.log | tail -n "$2" \
+  | grep -o '"epochSecond":[0-9]*\|"message":"[^"]*"' | paste - - \
+  | while read -r e m; do echo "$(date -d "@${e#*:}" +%m-%d\ %T) $m"; done
+EOF
+    }
+    for_nodes "$1" _log
+}
+
+cmd_task() {
+    [ $# -ge 2 ] || die "用法：task <節點> getFile <檔名>  或  task <節點> '<JSON>'"
+    local json
+    if [ "$2" = getFile ]; then
+        [ $# -ge 3 ] || die "用法：task <節點> getFile <檔名>"
+        json="{\"serviceName\":\"getFile\",\"requestName\":\"getFile\",\"fileName\":\"$3\"}"
+    else
+        json="$2"
+    fi
+    _task() {
+        printf '%s' "$json" | on "$1" -- \
+            'curl -s -m 120 -X POST http://localhost:8092/ -H "Content-Type: application/json" --data-binary @-'
+        echo
+    }
+    for_nodes "$1" _task
+}
+
+cmd_wait() {
+    local limit="${1:-600}"
+    echo "等所有在線節點換成 pi 上的新版（最多 ${limit} 秒）…"
+    on pi -- python3 - "$limit" <<'EOF'
+import json, sys, time, urllib.request
+limit = int(sys.argv[1]); end = time.time() + limit
+def get(p):
+    return urllib.request.urlopen("http://localhost:8092" + p, timeout=5).read().decode()
+last = ""
+while True:
+    try:
+        dist = get("/dist/hiba-core-0.0.1.jar.md5").strip()[:8]
+        nodes = json.loads(get("/api/nodes"))["nodes"]
+        online = [n for n in nodes if n["status"] == "online"]
+        old = [n["name"] for n in online if (n.get("version") or {}).get("md5", "")[:8] != dist]
+        line = "新版 %s：在線 %d 台，還沒換的：%s" % (dist, len(online), ", ".join(old) or "無")
+        if line != last:
+            print(time.strftime("%H:%M:%S"), line, flush=True); last = line
+        if online and not old:
+            print("✔ 全部換版完成"); sys.exit(0)
+    except Exception as e:
+        print(time.strftime("%H:%M:%S"), "查詢失敗：", e, flush=True)
+    if time.time() > end:
+        print("✘ 逾時"); sys.exit(1)
+    time.sleep(15)
+EOF
+}
+
+cmd_deploy() {
+    local tests="$DEFAULT_TESTS" checks=()
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --tests) tests="$2"; shift 2 ;;
+            --check) checks+=("$2"); shift 2 ;;
+            *) die "不認得的選項：$1" ;;
+        esac
+    done
+    local tgz="${TMPDIR:-/tmp}/hiba_dev_src.tar.gz"
+    hdr "1. 打包 $REPO"
+    tar --exclude=hiba/.git --exclude='hiba/*/target' --exclude=hiba/output \
+        -czf "$tgz" -C "$(dirname "$REPO")" "$(basename "$REPO")" || die "打包失敗"
+    echo "  $(du -h "$tgz" | cut -f1)，md5 $(md5sum "$tgz" | cut -c1-8)"
+    local s
+    for s in "${checks[@]}"; do
+        tar -xzOf "$tgz" --wildcards '*.java' '*.sh' '*.json' 2>/dev/null | grep -qF -- "$s" \
+            || die "壓縮檔裡找不到「$s」（原始碼不是最新的？）"
+        echo "  ✔ 有包含「$s」"
+    done
+
+    hdr "2. 傳到 pi"
+    local a; mapfile -t a < <(ssh_args pi)
+    local tgt="${a[-1]}"; unset 'a[-1]'
+    scp -P "${N_PORT[pi]}" "${SSH_OPTS[@]}" ${N_JUMP[pi]:+-J "${N_JUMP[pi]}"} "$tgz" "$tgt:~/hiba_dev_src.tar.gz" \
+        || die "scp 失敗"
+
+    hdr "3. pi：編譯、單元測試（$tests）、部署"
+    on pi -- bash -l -s -- "$tests" <<'EOF' || die "pi 上編譯、測試或部署失敗（看上面的輸出）"
+set -e
+cd ~/build/hiba-dev && rm -rf hiba && tar -xzf ~/hiba_dev_src.tar.gz
+cd hiba && mvn -q -pl hiba-core -am test -Dtest="$1" -Dsurefire.failIfNoSpecifiedTests=false
+echo "✔ 單元測試通過"
+cd .. && bash hiba/deploy/deploy_acct.sh
+EOF
+
+    hdr "4. 等節點自動更新"
+    cmd_wait 600
+}
+
+# ---------------------------------------------------------------------------
+sub="${1:-}"; shift || true
+case "$sub" in
+    check) cmd_check ;;
+    keys) cmd_keys ;;
+    status) cmd_status ;;
+    run) cmd_run "$@" ;;
+    sudo) cmd_sudo "$@" ;;
+    restart) cmd_restart "$@" ;;
+    log) cmd_log "$@" ;;
+    task) cmd_task "$@" ;;
+    deploy) cmd_deploy "$@" ;;
+    wait) cmd_wait "$@" ;;
+    ""|-h|--help|help) sed -n '2,/^set /{/^set /!p}' "$0" ;;
+    *) die "不認得的指令：$sub（bash $0 help 看說明）" ;;
+esac

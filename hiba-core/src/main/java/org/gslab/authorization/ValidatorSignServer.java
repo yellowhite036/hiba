@@ -90,7 +90,9 @@ final class ValidatorSignServer {
     private void handleStatus(HttpExchange ex) throws IOException {
         reply(ex, 200, new JSONObject()
                 .put("validatorId", service.selfIdOrEmpty())
-                .put("mode", service.mode().name().toLowerCase()));
+                .put("mode", service.mode().name().toLowerCase())
+                .put("allowedServices", new org.json.JSONArray(service.allowedServices()))
+                .put("unrestrictedServices", service.unrestrictedServices()));
     }
 
     private static void reply(HttpExchange ex, int status, JSONObject json) throws IOException {

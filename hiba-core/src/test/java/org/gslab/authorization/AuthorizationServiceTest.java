@@ -435,6 +435,20 @@ class AuthorizationServiceTest {
     }
 
     @Test
+    @DisplayName("enforce 模式且 allowedServices 空 → 標示為不限服務（啟動警告、/auth/status）")
+    void flagsUnrestrictedServicesInEnforceMode() throws Exception {
+        assertThat(new AuthorizationService(config("enforce", List.of()), chain, registry).unrestrictedServices())
+                .isTrue();
+        assertThat(new AuthorizationService(config("enforce", List.of("getFile")), chain, registry)
+                        .unrestrictedServices())
+                .isFalse();
+        assertThat(new AuthorizationService(config("log", List.of()), chain, registry).unrestrictedServices())
+                .isFalse();
+        assertThat(new AuthorizationService(AuthorizationConfig.off(), chain, null).unrestrictedServices())
+                .isFalse();
+    }
+
+    @Test
     @DisplayName("Validator：有效期過長 → 拒簽")
     void validatorRefusesLongValidity() throws Exception {
         actAsValidator("V1");
