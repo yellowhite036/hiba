@@ -253,16 +253,19 @@ cmd_deploy() {
     scp -P "${N_PORT[pi]}" "${SSH_OPTS[@]}" ${N_JUMP[pi]:+-J "${N_JUMP[pi]}"} "$tgz" "$tgt:~/hiba_dev_src.tar.gz" \
         || die "scp 失敗"
 
-    hdr "3. pi：編譯、單元測試（$tests）、部署"
-    on pi -- bash -l -s -- "$tests" <<'EOF' || die "pi 上編譯、測試或部署失敗（看上面的輸出）"
+    hdr "3. pi：編譯、單元測試（$tests）"
+    on pi -- bash -l -s -- "$tests" <<'EOF' || die "pi 上編譯或單元測試失敗（看上面的輸出）"
 set -e
 cd ~/build/hiba-dev && rm -rf hiba && tar -xzf ~/hiba_dev_src.tar.gz
 cd hiba && mvn -q -pl hiba-core -am test -Dtest="$1" -Dsurefire.failIfNoSpecifiedTests=false
 echo "✔ 單元測試通過"
-cd .. && bash hiba/deploy/deploy_acct.sh
 EOF
 
-    hdr "4. 等節點自動更新"
+    # deploy_acct.sh 要 sudo：用 -t 配終端機，才能在這個視窗輸入 pi 的 sudo 密碼
+    hdr "4. pi：部署（會要求輸入 pi 的 sudo 密碼）"
+    on pi -t -- 'bash -lc "cd ~/build/hiba-dev && bash hiba/deploy/deploy_acct.sh"' || die "pi 上部署失敗（看上面的輸出）"
+
+    hdr "5. 等節點自動更新"
     cmd_wait 600
 }
 
