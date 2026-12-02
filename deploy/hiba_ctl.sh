@@ -20,12 +20,21 @@
 #   deploy [--tests 類別,類別] [--check 字串]...
 #                                 打包本機原始碼 → 傳到 pi → 編譯與單元測試 → deploy_acct.sh → 等所有節點換版
 #   wait [秒數]                    等所有在線節點換成 pi 上的新版（預設最多 600 秒）
+#   admin <節點|EK|all> <操作> [key=value...]
+#                                 透過 HiBA 管理服務下指令（不用 SSH，NAT 後面的節點也送得到）。
+#                                 在操作者節點（預設 173，環境變數 HIBA_ADMIN_NODE）本機呼叫 /admin，由它的 TPM 簽章。
+#                                 操作：status、log grep=<正規表示式> [lines=20]、getfile fileName=<檔名>、restart
+#                                 （all 只能用 status、log）；wait=<秒> 改等待時間
 #
 # 例：
 #   bash deploy/hiba_ctl.sh run all 'uptime'
 #   bash deploy/hiba_ctl.sh log 173 'Rejected task request' 3
 #   bash deploy/hiba_ctl.sh task 173 getFile wallet_test.txt
 #   bash deploy/hiba_ctl.sh deploy --check 'tasks are accepted from this machine only'
+#   bash deploy/hiba_ctl.sh admin all status
+#   bash deploy/hiba_ctl.sh admin all log 'grep=Rejected|expected EK' lines=3
+#   bash deploy/hiba_ctl.sh admin 12 getfile fileName=wallet_test.txt
+#   bash deploy/hiba_ctl.sh admin 205 restart
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -244,7 +253,8 @@ cmd_deploy() {
     echo "  $(du -h "$tgz" | cut -f1)，md5 $(md5sum "$tgz" | cut -c1-8)"
     local s
     for s in "${checks[@]}"; do
-        tar -xzOf "$tgz" --wildcards '*.java' '*.sh' '*.json' 2>/dev/null | grep -qF -- "$s" \
+        # 關掉 pipefail：grep -q 找到就結束，tar 收到 SIGPIPE 會回傳失敗
+        (set +o pipefail; tar -xzOf "$tgz" --wildcards '*.java' '*.sh' '*.json' 2>/dev/null | grep -qF -- "$s") \
             || die "壓縮檔裡找不到「$s」（原始碼不是最新的？）"
         echo "  ✔ 有包含「$s」"
     done
@@ -271,6 +281,71 @@ EOF
     cmd_wait 600
 }
 
+cmd_admin() {
+    [ $# -ge 2 ] || die "用法：admin <節點|EK|all> <status|log|getfile|restart> [key=value...]"
+    local target="$1" op="$2"; shift 2
+    local ek
+    if [ "$target" = all ]; then
+        ek='*'
+    elif [[ "$target" =~ ^[0-9A-Fa-f]{16,}$ ]]; then
+        ek="$target"
+    else
+        # 節點名稱 → EK：查 pi 的狀態頁（只用來找目標；指令本身由操作者簽章、綁定這個 EK）
+        ek="$(on pi -- python3 - "$target" <<'EOF'
+import json, sys, urllib.request
+want = sys.argv[1]
+nodes = json.loads(urllib.request.urlopen("http://localhost:8092/api/nodes", timeout=5).read().decode())["nodes"]
+for n in nodes:
+    if n.get("name") in (want, "NewNode-" + want) and n.get("ek"):
+        print(n["ek"]); break
+EOF
+)"
+        [ -n "$ek" ] || die "在 pi 的狀態頁找不到節點「$target」的 EK"
+    fi
+    local admin="${HIBA_ADMIN_NODE:-173}"
+    [ -n "${N_TARGET[$admin]:-}" ] || die "清單裡沒有操作者節點「$admin」"
+    hdr "$op → ${target}（經 $admin 的管理服務）"
+    local quoted=() a
+    for a in "$ek" "$op" "$@"; do quoted+=("$(printf %q "$a")"); done
+    on "$admin" -- python3 - "${quoted[@]}" <<'EOF'
+import json, sys, urllib.request, urllib.error
+target, op, rest = sys.argv[1], sys.argv[2], sys.argv[3:]
+args, wait = {}, None
+for kv in rest:
+    k, _, v = kv.partition("=")
+    if k == "wait":
+        wait = int(v)
+    else:
+        args[k] = v
+body = {"target": target, "op": op, "args": args}
+if wait:
+    body["waitSec"] = wait
+req = urllib.request.Request("http://localhost:8092/admin", data=json.dumps(body).encode(),
+                             headers={"Content-Type": "application/json"})
+try:
+    res = json.loads(urllib.request.urlopen(req, timeout=(wait or 60) + 30).read().decode())
+except urllib.error.HTTPError as e:
+    print("✘", e.code, e.read().decode()); sys.exit(1)
+if "error" in res:
+    print("✘", res["error"]); sys.exit(1)
+fail = 0
+for r in sorted(res.get("results", []), key=lambda r: r.get("node", "")):
+    mark = "✔" if r.get("ok") else "✘"
+    fail += 0 if r.get("ok") else 1
+    out = (r.get("output") or "").rstrip()
+    print("%s %-12s %s" % (mark, r.get("node"), out if "\n" not in out and len(out) < 160 else ""))
+    if out and ("\n" in out or len(out) >= 160):
+        for line in out.splitlines():
+            print("    " + line)
+    if r.get("error"):
+        print("    error: " + r["error"])
+for n in res.get("notes", []):
+    print("  ! " + n)
+print("（%d 台回覆，%d 台失敗）" % (len(res.get("results", [])), fail))
+sys.exit(1 if fail else 0)
+EOF
+}
+
 # ---------------------------------------------------------------------------
 sub="${1:-}"; shift || true
 case "$sub" in
@@ -284,6 +359,7 @@ case "$sub" in
     task) cmd_task "$@" ;;
     deploy) cmd_deploy "$@" ;;
     wait) cmd_wait "$@" ;;
+    admin) cmd_admin "$@" ;;
     ""|-h|--help|help) sed -n '2,/^set /{/^set /!p}' "$0" ;;
     *) die "不認得的指令：$sub（bash $0 help 看說明）" ;;
 esac

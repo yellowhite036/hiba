@@ -129,6 +129,12 @@ public class HttpRequestHandler extends SimpleChannelInboundHandler<FullHttpRequ
                 return;
             }
 
+            // 管理指令（本機才能下，見 org.gslab.admin.AdminService）
+            if (org.gslab.admin.AdminHttp.isAdminPath(request.uri())) {
+                org.gslab.admin.AdminHttp.handle(ctx, request);
+                return;
+            }
+
             // Only handle POST requests
             if (!request.method().equals(HttpMethod.POST)) {
                 sendErrorResponse(

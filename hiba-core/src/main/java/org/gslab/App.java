@@ -23,6 +23,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.gslab.SdnNetwork.Initializer;
+import org.gslab.admin.AdminService;
 import org.gslab.authorization.SignRelay;
 import org.gslab.util.JsonFileUtil;
 import org.gslab.util.PathUtil;
@@ -91,6 +92,8 @@ public class App {
         this.network = network;
         // M1 授權：簽章請求沿既有連線轉送，需要知道相鄰連線
         SignRelay.get().setNetwork(network);
+        // 管理服務：指令沿既有連線轉送，同樣需要相鄰連線
+        AdminService.get().setNetwork(network);
         this.fileProtectionService = HiBAInitial.fileProtectionService;
         this.tpmService = HiBAInitial.tpmService;
         // Setup handlers before starting threads
@@ -178,6 +181,9 @@ public class App {
                 // M1 授權：沿既有連線轉送簽章請求（下層送上來的請求與回覆）
                 channel.pipeline().addLast("AuthSignRequestHandler", new SignRelay.RequestHandler());
                 channel.pipeline().addLast("AuthSignResponseHandler", new SignRelay.ResponseHandler());
+                // 管理服務：沿既有連線轉送管理指令與結果
+                channel.pipeline().addLast("AdminRequestHandler", new AdminService.RequestHandler());
+                channel.pipeline().addLast("AdminResponseHandler", new AdminService.ResponseHandler());
 
                 channel.pipeline()
                         .addLast(
@@ -228,6 +234,9 @@ public class App {
                 // M1 授權：沿既有連線轉送簽章請求（上層送下來的請求與回覆）
                 channel.pipeline().addLast("AuthSignRequestHandler", new SignRelay.RequestHandler());
                 channel.pipeline().addLast("AuthSignResponseHandler", new SignRelay.ResponseHandler());
+                // 管理服務：沿既有連線轉送管理指令與結果
+                channel.pipeline().addLast("AdminRequestHandler", new AdminService.RequestHandler());
+                channel.pipeline().addLast("AdminResponseHandler", new AdminService.ResponseHandler());
                 logger.atDebug()
                         .addKeyValue("channelId", channel.id())
                         .log("initializeClientHandler.initial: Client channel pipeline initialized");

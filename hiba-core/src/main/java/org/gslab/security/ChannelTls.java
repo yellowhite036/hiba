@@ -137,6 +137,15 @@ public final class ChannelTls {
         return m;
     }
 
+    /** EK 在鏈上登記的公鑰（有快取；未登記或已撤銷時為 empty）。管理服務等其他驗證 TPM 簽章的地方共用 */
+    public static Optional<PublicKey> publicKeyOf(String ek) {
+        if (ek == null || ek.isBlank()) {
+            return Optional.empty();
+        }
+        Optional<PublicKey> pk = keyLookup.apply(ek);
+        return pk == null ? Optional.empty() : pk;
+    }
+
     /** 測試用 */
     static void setMode(Mode m) {
         mode = m;
