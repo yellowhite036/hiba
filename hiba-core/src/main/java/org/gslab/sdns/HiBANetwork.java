@@ -42,6 +42,7 @@ import org.gslab.SdnNetwork;
 import org.gslab.authorization.AuthorizationService;
 import org.gslab.security.ChannelTls;
 import org.gslab.security.FileTransferAuth;
+import org.gslab.security.NodeIdentityBinding;
 import org.gslab.util.AESUtil;
 import org.gslab.util.CPUUsageRate;
 import org.gslab.util.JsonFileUtil;
@@ -190,6 +191,8 @@ public class HiBANetwork implements SdnNetwork {
 
     public static final Map<String, Object> reverseChannelList = new HashMap<>();
     public static final ArrayList<String> usingPort = new ArrayList<>();
+    /** 下層 broker 的 EK → 上次分配給它的反向通道 port（重連時沿用，C2a） */
+    private static final Map<String, Integer> reversePortByEk = new java.util.concurrent.ConcurrentHashMap<>();
 
     private final Web3BlockchainService tpmDeviceRegistryService;
 
@@ -439,6 +442,20 @@ public class HiBANetwork implements SdnNetwork {
                                                     ChannelHandlerContext ctx, LoginMessage msg) { // 新節點加入,
                                                 // 傳送其他節點資訊給他,
                                                 // 讓他判斷是否同層
+                                                // 名稱必須屬於簽這則訊息的 EK（C2a）
+                                                if (!acct
+                                                        && !NodeIdentityBinding.get()
+                                                                .admit(
+                                                                        msg.getName(),
+                                                                        ctx.channel()
+                                                                                .attr(MessageTPMVerifyHandler
+                                                                                        .PEER_EK_FINGERPRINT)
+                                                                                .get(),
+                                                                        "login",
+                                                                        ctx.channel().remoteAddress())) {
+                                                    ctx.close();
+                                                    return;
+                                                }
                                                 logger.atInfo()
                                                         .addKeyValue("nodeName", msg.getName())
                                                         .log("{} join group.", msg.getName());
@@ -521,8 +538,37 @@ public class HiBANetwork implements SdnNetwork {
                                         .log(
                                                 "Receive the lower tier to create a reverse channel information, node: {}",
                                                 nodeName);
+                                // 名稱必須屬於簽這則訊息的 EK（C2a），否則別台可以把這個名稱的反向通道改指向自己
+                                String senderEk = ctx.channel()
+                                        .attr(MessageTPMVerifyHandler.PEER_EK_FINGERPRINT)
+                                        .get();
+                                if (!NodeIdentityBinding.get()
+                                        .admit(nodeName, senderEk, "reverse channel request",
+                                                ctx.channel().remoteAddress())) {
+                                    ctx.close();
+                                    return;
+                                }
                                 boolean setChannelState = setChannelPubKey(plaintext);
-                                if (setChannelState) {
+                                // 同一台設備重連時沿用上次的 port（它自己的舊 SSH 通道會在重建前被結束），
+                                // 不再每次重連都佔用一個新的 port
+                                Integer previousPort = senderEk == null ? null : reversePortByEk.get(senderEk);
+                                if (setChannelState && previousPort != null) {
+                                    Map<String, String> info = new HashMap<>();
+                                    info.put("deviceName", lowerNodeDeviceName);
+                                    info.put("port", String.valueOf(previousPort));
+                                    info.put("ip", lowerLayerAddress);
+                                    info.put("ek", senderEk);
+                                    reverseChannelList.put(nodeName, info);
+                                    logger.atInfo().log("The {} is using port {} (same as before)", nodeName, previousPort);
+                                    String resConnectionTime = Long.toString(System.currentTimeMillis());
+                                    ctx.channel()
+                                            .writeAndFlush(new createReverseChannelResponse(
+                                                    AESUtil.encryptAES(HiBAInitial.pubKey, resConnectionTime),
+                                                    HiBAInitial.sysName,
+                                                    LOCAL_IP,
+                                                    previousPort,
+                                                    resConnectionTime));
+                                } else if (setChannelState) {
                                     int port = 0;
                                     // ArrayList<String> usingPort = new ArrayList<>();
                                     // for (String key : reverseChannelList.keySet()) {
@@ -543,6 +589,10 @@ public class HiBANetwork implements SdnNetwork {
                                             info.put("deviceName", lowerNodeDeviceName);
                                             info.put("port", String.valueOf(port));
                                             info.put("ip", lowerLayerAddress);
+                                            if (senderEk != null) {
+                                                info.put("ek", senderEk);
+                                                reversePortByEk.put(senderEk, port);
+                                            }
                                             reverseChannelList.put(nodeName, info);
                                             logger.atInfo()
                                                     .addKeyValue("nodeName", nodeName)
@@ -658,12 +708,16 @@ public class HiBANetwork implements SdnNetwork {
                                                 .log("{} Leave Group.", nodeName);
                                         // LOGGER.info("now All Resource : " + App.getResource());
                                         clientKeepAliver.counter.remove(clientChannel);
-                                        reverseChannelList.remove(nodeName);
-                                        if (!isServer.get()) {
-                                            multicastBrokerSelector.sameTierNodes.remove(nodeName);
-                                        }
-
                                         clients.remove(clientChannel);
+                                        // 同名的新連線已經登入（重連時舊連線較晚關閉）：不要刪掉它剛登記的反向通道
+                                        boolean reconnected = clients.values().stream()
+                                                .anyMatch(e -> nodeName.equals(e.getKey()));
+                                        if (!reconnected) {
+                                            reverseChannelList.remove(nodeName);
+                                            if (!isServer.get()) {
+                                                multicastBrokerSelector.sameTierNodes.remove(nodeName);
+                                            }
+                                        }
                                         if (clients.isEmpty() && !isServer.get()) {
                                             logger.atInfo().log("Local is not Broker now.");
                                             // multicastBrokerSelector.setLocalBroker(false);

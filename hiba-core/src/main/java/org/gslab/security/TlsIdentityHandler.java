@@ -247,6 +247,8 @@ public class TlsIdentityHandler extends ChannelDuplexHandler {
         while (t != null && t.getCause() != null) {
             t = t.getCause();
         }
-        return t == null ? "" : t.toString();
+        String s = t == null ? "" : t.toString();
+        // NotSslRecordException 會附上整段明文的 hex，只留開頭
+        return s.length() > 160 ? s.substring(0, 160) + "…" : s;
     }
 }

@@ -123,5 +123,38 @@ R1（X3）沒遇到，因為 173 看到的是公網位址，心跳門檻較長�
 | C-5 | ✅ | Pi 與 5 台都改 `enforce` 後 5 台 online、拓撲不變（173 根；141、205、11 在 173 下；12 在 11 下）；173 重新驗證 141、205、11（NAT 位址 192.168.1.132）、Pi。從 141 用明文連 173：8088 送未簽章檔案（`FileTransferProbe`，在 `/tmp` 讀不到 env.json → 明文用戶端）結果 `rejected`，173 沒有建立 `/tmp/hiba_probe`；8091 送 `GSLAB-plaintext` 也被拒。173 log：`[TLS] Handshake with /192.168.1.141:… failed: NotSslRecordException` 各一筆；之後從 205 送 getFile `success:true` |
 | C-6 | ✅（單元測試） | 實機要另寫偽造工具；以 `ChannelTlsTest.relayedProofIsRejected`（別台的聲明搭配自己的 TLS 金鑰 → 公鑰雜湊不符）、`tamperedProofIsRejected`、`unregisteredEkIsRejected`、`enforceRejectsUnregisteredPeer`（實際 loopback 連線被斷）驗證 |
 
+## 6. C2a：節點名稱綁定 EK
+
+**問題：** C1 之後每條連線的 EK 都是可信的，但 broker 登記下層時仍用對方**自己報的名稱**
+（`LoginMessage.name`、`createReverseChannelMessage.lowerLayerNodeName`）。一台已登記的設備 B 可以報 `NewNode-141`，
+把 173 上 `reverseChannelList["NewNode-141"]` 改指向自己，接走給 141 的任務與檔案。
+
+**做法（`security/NodeIdentityBinding`）：**
+
+| 項目 | 內容 |
+|---|---|
+| 綁定 | 名稱第一次出現時綁到簽那則訊息的 EK（`PEER_EK_FINGERPRINT`）；之後同名只接受同一個 EK。只在記憶體，broker 重啟後重建 |
+| 檢查點 | broker 收到 `LoginMessage`（不含 acct 連線）、`createReverseChannelMessage` |
+| 不符時 | `channelTls=enforce`：寫 `[Identity] Rejected …` 並斷線；其他模式寫 `[Identity] Would reject …` |
+| 斷線清理 | 下層斷線時，若同名的新連線已經登入，不刪它剛登記的反向通道 |
+| 反向通道 port | 記住每個 EK 上次分配的 port，重連時沿用（下層重建通道前會先結束自己的舊通道），不再每次重連佔一個新 port |
+
+**限制：** 綁定是「先到先得」，broker 重啟後第一個用某名稱登入的 EK 取得該名稱；設備換 TPM 沿用名稱時要重啟 broker。
+完整做法（`clients`、`reverseChannelList`、轉發、M1 `targetNode` 都改用 EK 當 key）是 C2b。
+
+| # | 情境 | 預期 |
+|---|---|---|
+| C2-1 | 部署後 | 173、11 log 有 `[Identity] NewNode-… bound to EK …`；拓撲、getFile 正常；無 `Would reject`／`Rejected` |
+| C2-2 | 重啟 11 | 173 log `The NewNode-11 is using port 9000 (same as before)`，port 不增加 |
+| C2-3 | 冒名：在 205 上把 env.json `HiBANetwork.nodeName` 暫改成 `NewNode-11` 重啟 | 205 登入 173 時 `[Identity] Rejected login … bound to EK C3D5…, but the sender is EK 7C55…`；11 的反向通道不受影響；改回後正常 |
+
+**實機結果（2026-12-01～02，jar d20beb09，全部節點 enforce）：全部通過。**
+
+- C2-1：173 換版（12-01 22:19:52）後 205、141、11 依序綁到 `7C55477C…`、`42BD3E6B…`、`C3D5F6F8…`（與已知 EK 相符），
+  11 分到 port 9000；沒有 `Rejected`／`Would reject`。換版前的重連迴圈（12 從 9000 一路用到 9084）不再出現。
+- C2-2：重啟 11 後 173 記錄 `The NewNode-11 is using port 9000 (same as before)`。
+- C2-3：173 記錄 `[Identity] Rejected login from /192.168.1.205:58676: name NewNode-11 is bound to EK C3D5F6F8650CC430…,
+  but the sender is EK 7C55477C424BC1EE…`，之後沒有新的 `NewNode-11 join group`。
+
 > 註：在**根 broker 本機**送 getFile 不會傳檔：173 看到同層資源有 `wallet_test.txt` 就「本機直接執行」，本機沒有檔案，
 > 結果 `transferred=false` 但 HTTP 仍回 `success:true`（原本就有，與 TLS 無關，另列待修）。實測請從一般節點送。
