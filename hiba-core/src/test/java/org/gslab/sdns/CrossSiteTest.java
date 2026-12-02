@@ -57,6 +57,24 @@ class CrossSiteTest {
     }
 
     @Test
+    @DisplayName("upperBrokerEks：指定上層的 EK（太短的忽略），對應後的位址也適用")
+    void pinsUpperBrokerEk() throws Exception {
+        String ek = "621EB343".repeat(8);
+        Path env = Files.writeString(work.resolve("env.json"), """
+                {"CrossSite": {
+                    "upperBrokers": ["upper.example.org", "203.0.113.9"],
+                    "addressMap": {"upper.example.org": "203.0.113.5"},
+                    "upperBrokerEks": {"upper.example.org": "%s", "203.0.113.9": "621EB343"}
+                }}""".formatted(ek));
+        CrossSite cs = CrossSite.load(env.toString());
+        assertThat(cs.pinnedEk("upper.example.org")).isEqualTo(ek);
+        assertThat(cs.pinnedEk("203.0.113.5")).isEqualTo(ek); // 實際連的位址
+        assertThat(cs.pinnedEk("203.0.113.9")).isNull(); // 只寫 8 字 → 忽略
+        assertThat(cs.pinnedEk("192.168.1.141")).isNull();
+        assertThat(CrossSite.disabled().pinnedEk("203.0.113.5")).isNull();
+    }
+
+    @Test
     @DisplayName("連上上層後，它回報的私有位址自動對應到實際連上的位址")
     void learnsReportedAddress() {
         CrossSite cs = new CrossSite(List.of("203.0.113.5"), Map.of(), 22, 5000, 10);

@@ -60,6 +60,7 @@ class ChannelTlsTest {
     void tearDown() {
         ChannelTls.setMode(null);
         ChannelTls.reset();
+        PeerPins.reset();
         ChannelTls.keyLookup = ek -> Optional.empty();
         ChannelTls.tpm = () -> HiBAInitial.tpmService;
         group.shutdownGracefully(0, 1, TimeUnit.SECONDS);
@@ -278,6 +279,47 @@ class ChannelTlsTest {
         } finally {
             server.close().sync();
         }
+    }
+
+    @Test
+    @DisplayName("反向通道 port 指定了別的 EK（enforce）→ 用戶端斷線，訊息不會送出")
+    void enforceRejectsUnexpectedPeer() throws Exception {
+        AtomicReference<String> serverSaw = new AtomicReference<>();
+        AtomicReference<String> clientSaw = new AtomicReference<>();
+        Channel server = startServer(ChannelTls.Mode.ENFORCE, serverSaw);
+        PeerPins.pinReversePort(((InetSocketAddress) server.localAddress()).getPort(), "B".repeat(64));
+        try {
+            assertThat(call(ChannelTls.Mode.ENFORCE, server, clientSaw)).isNull();
+            assertThat(serverSaw.get()).isNull(); // 伺服器沒有收到 "hello"
+        } finally {
+            server.close().sync();
+        }
+    }
+
+    @Test
+    @DisplayName("反向通道 port 指定的 EK 相符 → 照常連線")
+    void expectedPeerIsAccepted() throws Exception {
+        AtomicReference<String> serverSaw = new AtomicReference<>();
+        AtomicReference<String> clientSaw = new AtomicReference<>();
+        Channel server = startServer(ChannelTls.Mode.ENFORCE, serverSaw);
+        PeerPins.pinReversePort(((InetSocketAddress) server.localAddress()).getPort(), EK.toLowerCase());
+        try {
+            assertThat(call(ChannelTls.Mode.ENFORCE, server, clientSaw)).isEqualTo("echo:hello");
+            assertThat(clientSaw.get()).isEqualTo(EK);
+        } finally {
+            server.close().sync();
+        }
+    }
+
+    @Test
+    @DisplayName("指定 EK 比對：完整相同或至少 16 字的前段，不分大小寫")
+    void pinMatching() {
+        String ek = "621EB343" + "0".repeat(56);
+        assertThat(PeerPins.matches(ek, ek)).isTrue();
+        assertThat(PeerPins.matches("621eb34300000000", ek)).isTrue();
+        assertThat(PeerPins.matches("621EB343", ek)).isFalse(); // 太短
+        assertThat(PeerPins.matches("7C55477C00000000", ek)).isFalse();
+        assertThat(PeerPins.matches(ek, null)).isFalse();
     }
 
     @Test

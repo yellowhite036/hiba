@@ -43,6 +43,7 @@ import org.gslab.authorization.AuthorizationService;
 import org.gslab.security.ChannelTls;
 import org.gslab.security.FileTransferAuth;
 import org.gslab.security.NodeIdentityBinding;
+import org.gslab.security.PeerPins;
 import org.gslab.util.AESUtil;
 import org.gslab.util.CPUUsageRate;
 import org.gslab.util.JsonFileUtil;
@@ -559,6 +560,7 @@ public class HiBANetwork implements SdnNetwork {
                                     info.put("ip", lowerLayerAddress);
                                     info.put("ek", senderEk);
                                     reverseChannelList.put(nodeName, info);
+                                    PeerPins.pinReversePort(previousPort, senderEk);
                                     logger.atInfo().log("The {} is using port {} (same as before)", nodeName, previousPort);
                                     String resConnectionTime = Long.toString(System.currentTimeMillis());
                                     ctx.channel()
@@ -592,6 +594,8 @@ public class HiBANetwork implements SdnNetwork {
                                             if (senderEk != null) {
                                                 info.put("ek", senderEk);
                                                 reversePortByEk.put(senderEk, port);
+                                                // 之後經這個 port 送檔時，對方必須是這個 EK（C2b）
+                                                PeerPins.pinReversePort(port, senderEk);
                                             }
                                             reverseChannelList.put(nodeName, info);
                                             logger.atInfo()

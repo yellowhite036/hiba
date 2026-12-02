@@ -304,7 +304,7 @@ flowchart TB
 | 版本核准上鏈 | `ReleaseRegistry` | G1、鏈 3 | 待做 |
 | 公開鏈 | 加密入口紀錄、私有鏈錨定（4.4） | 入口紀錄 | 待做 |
 | **C1** | 節點間 TLS，金鑰由 TPM 背書並對照鏈上身分（`TLS_TPM_DESIGN.md`） | 無 | ✅ 2026-12-01 部署（`d2d403b0`），C-1～C-6 通過，全部節點 `enforce` |
-| **C2** | 所有地方改用 EK 識別設備（`clients`、`reverseChannelList`、broker 清單） | C1 | 正式跨網路前必做 |
+| **C2** | 用 EK 識別設備：C2a ✅ broker 登記下層時名稱綁 EK（d20beb09）；C2b 綁定存檔、反向通道與 CrossSite 上層連線確認對方 EK（見 TLS_TPM_DESIGN 第 7 節）；multicast 選舉簽章、acct broker 清單帶 EK 另列 | C1 | 正式跨網路前必做 |
 | 入口紀錄 | `GatewayRegistry`；取代 `upperBrokers`；多入口與根站點容錯 | C | 待做 |
 | 轉送＋B4 | 站點轉送；上層送檔改走 HiBA 連線，移除反向 SSH 通道 | C | 待做 |
 | 硬體 TPM | Validator 與入口 broker 改用硬體 TPM | — | 部署時處理 |

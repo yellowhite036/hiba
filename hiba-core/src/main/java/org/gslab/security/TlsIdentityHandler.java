@@ -94,6 +94,10 @@ public class TlsIdentityHandler extends ChannelDuplexHandler {
         }
         if (msg instanceof TlsIdentityProof proof) {
             String reason = ChannelTls.verify(proof, peerCertificate(ctx));
+            if (reason == null && isClient(ctx)) {
+                // 知道要連的是哪一台時，必須是那一台（反向通道的 port、CrossSite.upperBrokerEks，C2b）
+                reason = PeerPins.check(ctx.channel().remoteAddress(), proof.getEk());
+            }
             if (reason == null) {
                 peerDone = true;
                 cancelTimeout();
@@ -227,6 +231,12 @@ public class TlsIdentityHandler extends ChannelDuplexHandler {
 
     private static boolean hasTls(ChannelHandlerContext ctx) {
         return ctx.pipeline().get(SslHandler.class) != null;
+    }
+
+    /** 這條連線是本機連出去的 */
+    private static boolean isClient(ChannelHandlerContext ctx) {
+        SslHandler ssl = ctx.pipeline().get(SslHandler.class);
+        return ssl != null && ssl.engine().getUseClientMode();
     }
 
     /** 伺服器端還沒判斷出對方是明文或 TLS */

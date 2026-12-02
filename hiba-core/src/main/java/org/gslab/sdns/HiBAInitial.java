@@ -1,5 +1,6 @@
 package org.gslab.sdns;
 
+import org.gslab.security.NodeIdentityBinding;
 import org.gslab.security.SerialFilter;
 import org.gslab.security.TransferSecurityConfig;
 import java.io.BufferedReader;
@@ -106,6 +107,8 @@ public class HiBAInitial {
         boolean state = false;
         // Java 反序列化白名單（8091、8088 都在驗證簽章前就反序列化），越早裝越好
         SerialFilter.install(TransferSecurityConfig.get().deserializationFilter());
+        // 下層節點名稱與 EK 的綁定，重啟後沿用（C2b）
+        NodeIdentityBinding.get().useFile(java.nio.file.Path.of(NodeIdentityBinding.DEFAULT_FILE));
         sysName = System.getProperty("user.name");
 
         Map<String, Object> serviceTree = JsonFileUtil.ReadFile(serviceFile).toMap();

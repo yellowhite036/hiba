@@ -140,7 +140,7 @@ R1（X3）沒遇到，因為 173 看到的是公網位址，心跳門檻較長�
 | 反向通道 port | 記住每個 EK 上次分配的 port，重連時沿用（下層重建通道前會先結束自己的舊通道），不再每次重連佔一個新 port |
 
 **限制：** 綁定是「先到先得」，broker 重啟後第一個用某名稱登入的 EK 取得該名稱；設備換 TPM 沿用名稱時要重啟 broker。
-完整做法（`clients`、`reverseChannelList`、轉發、M1 `targetNode` 都改用 EK 當 key）是 C2b。
+（C2b 起綁定存檔，重啟後沿用，見第 7 節。）
 
 | # | 情境 | 預期 |
 |---|---|---|
@@ -158,3 +158,50 @@ R1（X3）沒遇到，因為 173 看到的是公網位址，心跳門檻較長�
 
 > 註：在**根 broker 本機**送 getFile 不會傳檔：173 看到同層資源有 `wallet_test.txt` 就「本機直接執行」，本機沒有檔案，
 > 結果 `transferred=false` 但 HTTP 仍回 `success:true`（原本就有，與 TLS 無關，另列待修）。實測請從一般節點送。
+
+## 7. C2b：連出去時確認是「那一台」，綁定存檔
+
+C2a 之後 broker 收進來的名稱都對得上 EK。剩下兩個缺口：
+
+1. **連出去的一方只確認「對方是某台已登記的設備」**（C1），不確認是不是要連的那台。
+   - 上層送檔給下層 broker 走反向 SSH 通道：連 `localhost:<port>`，SSH 把它接到某台下層的 8088。舊通道沒關乾淨、
+     或另一台的通道佔到同一個 port 時，檔案會送到錯的設備，C1 不會發現（對方也是已登記設備）。
+   - 跨網路時下層連上層的公網位址；位址被別台已登記設備接走（DDNS、port forward 設錯）時同樣發現不了。
+2. **綁定只在記憶體**：broker 重啟後第一個用某名稱登入的 EK 取得該名稱。
+
+**做法：**
+
+| 項目 | 內容 |
+|---|---|
+| `security/PeerPins` | 用戶端 TLS 連線確認對方聲明後（`TlsIdentityHandler`），若知道要連的是哪一台就比對 EK；不符與其他身分確認失敗相同：enforce 寫 `[TLS] Rejected … expected EK A at …, but the peer is EK B` 並斷線，其他模式只寫 log |
+| 反向通道 | broker 分配（或沿用）port 時記下「這個 port 屬於申請它的 EK」（`[Identity] Reverse channel port N belongs to EK …`）。之後連 loopback 的這個 port 時對方必須是這個 EK |
+| `CrossSite.upperBrokerEks` | `{"<upperBrokers 裡的位址>": "<上層 EK，至少前 16 字>"}`，可省略。連到該位址（含 `addressMap`／自動對應後的位址）的所有 TLS 連線（8091、8088）對方都必須是這個 EK。太短的設定寫警告並忽略 |
+| 綁定存檔 | `NodeIdentityBinding` 寫到 `~/HiBA/identity_bindings.json`（新綁定時寫入，暫存檔＋換名），啟動時讀回（`[Identity] Loaded N name binding(s)`）。設備換 TPM 沿用名稱：停 HiBA → 刪掉檔案裡那個名稱 → 啟動。檔案壞掉時從空的開始並覆寫 |
+
+**沒有改的（評估後不做或另列）：**
+
+- `clients`、`reverseChannelList` 等內部表不改用 EK 當 key：名稱已綁 EK、任務走已驗證的連線，改 key 牽動轉發與 M1 全部路徑，安全上沒有多得到什麼。
+- M1 憑證的 `targetNode` 不加 EK：任務只會經已綁定的連線送到那台，加欄位要換簽章格式（`HIBA-AUTH-V2`）、新舊版互不相容。
+- 同網段 multicast 選 broker 的 UDP 訊息沒有簽章（可被同網段設備偽造），另列。
+- accounting server 給的 broker 清單只有位址、沒有 EK（非 CrossSite 的關聯路徑），另列。
+
+**單元測試：** `ChannelTlsTest.enforceRejectsUnexpectedPeer`、`expectedPeerIsAccepted`、`pinMatching`；
+`NodeIdentityBindingTest.bindingsSurviveRestart`、`unreadableFileStartsEmpty`；`CrossSiteTest.pinsUpperBrokerEk`。
+
+| # | 情境 | 預期 |
+|---|---|---|
+| C2b-1 | 部署後 | 173 log `[Identity] Reverse channel port 9000 belongs to EK C3D5…`；11 log 有 12 的對應行；173 的 `~/HiBA/identity_bindings.json` 有 141、205、11，11 的有 12；無 `expected EK` |
+| C2b-2 | 從 11 送 getFile（檔案在 141，經 173 的反向通道送到 11） | `success:true`，11 收到檔案；173 無 `[TLS] Rejected` |
+| C2b-3 | 重啟 173 | 173 log `[Identity] Loaded 3 name binding(s)`；拓撲恢復 |
+| C2b-4 | 11、12 的 `CrossSite.upperBrokerEks` 暫設成錯的 EK（205 的）重啟 | 當上 broker 的那台 log `[TLS] Rejected …:8091: expected EK 7C55…, but the peer is EK 621E…`，連不上上層；改成 173 的 EK 後正常；最後還原 env.json |
+
+**實機結果（2026-12-02，全部節點 enforce）：全部通過。**
+
+- C2b-1：173 換版後記錄 `[Identity] Reverse channel port 9000 belongs to EK 714EDB2E…`（換版後 10.10.2.x 站點改由 12 當 broker）；
+  173 的 `identity_bindings.json` 有 205、12、141 的完整 EK；沒有 `expected EK`。
+- C2b-2：在 11 本機送 getFile：檔案 141 → 173 → 反向通道 9001（比對 12 的 EK）→ 12（`Verified wallet_test.txt from /127.0.0.1:… (sender 621EB343…)`）→ 11，
+  11 收到 73 bytes；沒有 `Rejected`。11 的 curl 逾時是另一個問題：12 約 1 秒就做完，比 11 的 `WaitingRequestMessage` 早到，
+  結果送到原本的請求連線而遺失（`No waiter channel found`，原本就有；C1 後開新連線較慢而較常發生），另列待修。
+- C2b-3：重啟 173 後記錄 `[Identity] Loaded 3 name binding(s) from ./identity_bindings.json`，12 重新拿到 port（9001）並記錄 EK。
+- C2b-4：11、12 都設成 205 的 EK；當上 broker 的 11 記錄 `[TLS] Rejected /192.168.1.173:8091: expected EK 7C55477C424BC1EE… at /192.168.1.173:8091,
+  but the peer is EK 621EB343B8E83413…`，連不上 173。改成 `621EB343B8E83413` 後 `[CrossSite] Connected to upper broker 192.168.1.173`。

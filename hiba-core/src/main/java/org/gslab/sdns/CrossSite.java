@@ -19,6 +19,7 @@ import org.json.JSONObject;
  * <pre>
  * "CrossSite": {
  *     "upperBrokers": ["203.0.113.5"],          // 本站點 broker 要連的上層 broker（公網 IP 或 port forward 位址），依序嘗試
+ *     "upperBrokerEks": {"203.0.113.5": "621EB343…"}, // （可省略）上層 broker 的 EK，至少前 16 字；連上的不是這台就斷線
  *     "addressMap": {"192.168.1.62": "203.0.113.5"}, // 對方回報的私有位址 → 本站點連得到的位址
  *     "sshPort": 22,                             // 反向 SSH 通道連上層 broker 用的 port（對方 port forward 不是 22 時改）
  *     "connectTimeoutMs": 5000,                  // 跨網路連線逾時（區網維持 1000）
@@ -31,6 +32,7 @@ import org.json.JSONObject;
  *     （原本只有根網段可以）；當上 broker 後直接連設定的位址，不用 traceroute 與 accounting server 的 broker 清單。</li>
  * <li>上層回報的私有位址（例如 handleBrokerHost、反向通道的 SSH 位址）會自動對應到實際連上的位址；
  *     其他要寫死的對應放在 {@code addressMap}。</li>
+ * <li>{@code upperBrokerEks}：連到這些位址（及其對應後的位址）的所有 TLS 連線，對方都必須是指定的 EK（見 PeerPins）。</li>
  * <li>連到公網位址、設定的上層、對應後位址的連線視為跨網路，使用較長的連線逾時與斷線判定；
  *     上層 broker 看到的下層是公網位址（NAT 外的位址），同樣適用。</li>
  * </ul>
@@ -48,6 +50,7 @@ public final class CrossSite {
 
     private final List<String> upperBrokers;
     private final Map<String, String> addressMap;
+    private final Map<String, String> upperBrokerEks;
     private final Map<String, String> learned = new ConcurrentHashMap<>();
     private final int sshPort;
     private final int connectTimeoutMs;
@@ -59,8 +62,19 @@ public final class CrossSite {
             int sshPort,
             int connectTimeoutMs,
             int wanKeepaliveMisses) {
+        this(upperBrokers, addressMap, Map.of(), sshPort, connectTimeoutMs, wanKeepaliveMisses);
+    }
+
+    public CrossSite(
+            List<String> upperBrokers,
+            Map<String, String> addressMap,
+            Map<String, String> upperBrokerEks,
+            int sshPort,
+            int connectTimeoutMs,
+            int wanKeepaliveMisses) {
         this.upperBrokers = List.copyOf(upperBrokers);
         this.addressMap = Map.copyOf(addressMap);
+        this.upperBrokerEks = Map.copyOf(upperBrokerEks);
         this.sshPort = sshPort;
         this.connectTimeoutMs = Math.max(connectTimeoutMs, LAN_CONNECT_TIMEOUT_MS);
         this.wanKeepaliveMisses = Math.max(wanKeepaliveMisses, LAN_KEEPALIVE_MISSES);
@@ -120,17 +134,36 @@ public final class CrossSite {
                 }
             }
         }
+        Map<String, String> eks = new HashMap<>();
+        JSONObject e = block.optJSONObject("upperBrokerEks");
+        if (e != null) {
+            for (String k : e.keySet()) {
+                String v = e.optString(k, "").trim();
+                if (k.isBlank()) {
+                    continue;
+                }
+                if (v.length() < org.gslab.security.PeerPins.MIN_PIN_LENGTH) {
+                    log.warn("[CrossSite] upperBrokerEks.{} is too short (need at least {} characters), ignored",
+                            k, org.gslab.security.PeerPins.MIN_PIN_LENGTH);
+                    continue;
+                }
+                eks.put(k.trim(), v);
+            }
+        }
         CrossSite c = new CrossSite(
                 uppers,
                 map,
+                eks,
                 block.optInt("sshPort", 22),
                 block.optInt("connectTimeoutMs", DEFAULT_CONNECT_TIMEOUT_MS),
                 block.optInt("wanKeepaliveMisses", DEFAULT_WAN_KEEPALIVE_MISSES));
         if (c.isEnabled()) {
             log.info(
-                    "[CrossSite] upperBrokers={}, addressMap={}, sshPort={}, connectTimeoutMs={}, wanKeepaliveMisses={}",
+                    "[CrossSite] upperBrokers={}, addressMap={}, upperBrokerEks={}, sshPort={}, connectTimeoutMs={}, "
+                            + "wanKeepaliveMisses={}",
                     c.upperBrokers,
                     c.addressMap,
+                    c.upperBrokerEks.keySet(),
                     c.sshPort,
                     c.connectTimeoutMs,
                     c.wanKeepaliveMisses);
@@ -149,6 +182,26 @@ public final class CrossSite {
 
     public List<String> upperBrokers() {
         return upperBrokers;
+    }
+
+    /**
+     * 連到 host 時對方必須是的 EK（{@code upperBrokerEks}；沒有指定時為 null）。
+     * host 可以是設定裡的位址，或它經 {@link #resolve} 對應後實際連的位址。
+     */
+    public String pinnedEk(String host) {
+        if (host == null || upperBrokerEks.isEmpty()) {
+            return null;
+        }
+        String ek = upperBrokerEks.get(host);
+        if (ek != null) {
+            return ek;
+        }
+        for (Map.Entry<String, String> en : upperBrokerEks.entrySet()) {
+            if (host.equals(resolve(en.getKey()))) {
+                return en.getValue();
+            }
+        }
+        return null;
     }
 
     public int sshPort() {
