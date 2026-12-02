@@ -201,7 +201,15 @@ C2a 之後 broker 收進來的名稱都對得上 EK。剩下兩個缺口：
   173 的 `identity_bindings.json` 有 205、12、141 的完整 EK；沒有 `expected EK`。
 - C2b-2：在 11 本機送 getFile：檔案 141 → 173 → 反向通道 9001（比對 12 的 EK）→ 12（`Verified wallet_test.txt from /127.0.0.1:… (sender 621EB343…)`）→ 11，
   11 收到 73 bytes；沒有 `Rejected`。11 的 curl 逾時是另一個問題：12 約 1 秒就做完，比 11 的 `WaitingRequestMessage` 早到，
-  結果送到原本的請求連線而遺失（`No waiter channel found`，原本就有；C1 後開新連線較慢而較常發生），另列待修。
+  結果送到原本的請求連線而遺失（`No waiter channel found`，原本就有；C1 後開新連線較慢而較常發生）。
+  已修：broker 先把結果留在 `RequestManager`（最多 60 秒），等待連線登記時補送
+  （log `Result is ready before the requester's waiting connection; holding it …` → `Result was ready before this waiting connection; sending it now`）。
+- 換版後再測發現另一個原本就有的問題：站點 broker（11）的最後一個下層（12）離開時，11 回到選舉、關掉反向 SSH 通道，
+  卻沒關連上層的連線；再當上 broker 時因為 `brokerChannel` 還在，不會重新連上層、重建通道，173 往已關閉的 9001 送檔
+  `Connection refused`。已修：回到選舉時一併關閉連上層的連線（log `Not a broker any more: closing the connection to the upper broker`），
+  再當上 broker 時重新連上層並沿用原本的 port。
+  實測（2026-12-02）：重啟站點內不是 broker 的那台 → broker 記錄 `Not a broker any more…` → 重新 `Connected to upper broker 192.168.1.173`、
+  `ssh -CNR 9000:localhost:8088` 在執行；接著在 11 送 getFile，結果與檔案項目都是 `success:true`（73 bytes，雜湊相符）。
 - C2b-3：重啟 173 後記錄 `[Identity] Loaded 3 name binding(s) from ./identity_bindings.json`，12 重新拿到 port（9001）並記錄 EK。
 - C2b-4：11、12 都設成 205 的 EK；當上 broker 的 11 記錄 `[TLS] Rejected /192.168.1.173:8091: expected EK 7C55477C424BC1EE… at /192.168.1.173:8091,
   but the peer is EK 621EB343B8E83413…`，連不上 173。改成 `621EB343B8E83413` 後 `[CrossSite] Connected to upper broker 192.168.1.173`。

@@ -114,7 +114,7 @@ public class HiBANetwork implements SdnNetwork {
 
     private static final long SEND_MESSAGE_TIMEOUT_SECONDS = 10; // sendMessage() max wait for a reply
 
-    private Channel brokerChannel; // lower layer connection to upper layer broker channel.
+    private volatile Channel brokerChannel; // lower layer connection to upper layer broker channel.
     private Channel accountingServerChannel; // Accounting server heartBeat channel.
 
     private final Map<Channel, Map.Entry<String, String>> clients = new ConcurrentHashMap<>(); // Broker manages the
@@ -1036,6 +1036,15 @@ public class HiBANetwork implements SdnNetwork {
                             blackList.clear();
                         }
                         if (resetEvent) {
+                            // 本機原本是連上上層的 broker，現在回到選舉：反向通道要關，連上層的連線也要關。
+                            // 只關通道的話，上層仍把本機當下層 broker（往已關閉的通道送檔被拒），
+                            // 本機再當上 broker 時也因為 brokerChannel 還在而不會重新連上層、重建通道。
+                            Channel upper = brokerChannel;
+                            brokerChannel = null;
+                            if (upper != null) {
+                                logger.atInfo().log("Not a broker any more: closing the connection to the upper broker");
+                                upper.close();
+                            }
                             clearReverseChannel();
                             setChannelPubKey("clear");
                             resetEvent = false;
@@ -2007,12 +2016,13 @@ public class HiBANetwork implements SdnNetwork {
             while (true) {
                 delay(1);
 
-                if (brokerChannel == null) {
+                Channel ch = brokerChannel; // 其他執行緒可能隨時把 brokerChannel 設成 null
+                if (ch == null) {
                     continue;
                 }
 
                 try {
-                    ChannelFuture testFuture = brokerChannel.writeAndFlush(testMessage);
+                    ChannelFuture testFuture = ch.writeAndFlush(testMessage);
                     testFuture.await();
                 } catch (InterruptedException e) {
                 }
@@ -2037,13 +2047,13 @@ public class HiBANetwork implements SdnNetwork {
                     logger.atInfo()
                             .addKeyValue("nodeResource", App.nodeResource)
                             .log("App.nodeResource: {}", App.nodeResource);
-                    brokerChannel.writeAndFlush(new ResourceUpdateMessage(App.nodeResource));
+                    ch.writeAndFlush(new ResourceUpdateMessage(App.nodeResource));
                     updateDeviceInfoCount = 0;
                 } else {
                     updateDeviceInfoCount += 1;
                 }
 
-                if (times >= CrossSite.get().keepaliveMisses(brokerChannel)) {
+                if (times >= CrossSite.get().keepaliveMisses(ch)) {
                     logger.atInfo().log("Broker Lost Connect: {}", brokerName);
                     logger.atInfo().log("Find the Broker again.");
                     multicastBrokerSelector.sameTierNodes.remove(brokerName); // 這部份要改成 重啟broker選擇器,

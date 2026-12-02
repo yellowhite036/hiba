@@ -35,6 +35,16 @@ public class RequestManager {
      */
     private final Map<RequestId, Channel> requestWaiters = new ConcurrentHashMap<>();
 
+    /** 結果比請求節點的等待連線（WaitingRequestMessage）先好時，結果最多留這麼久 */
+    public static final long HELD_FINISH_TTL_MS = 60_000;
+
+    private record Held(Object message, long at) {}
+
+    /** 等待連線還沒登記時先留著的結果；與 requestWaiters 的「查詢＋登記」一起由 waiterLock 保護 */
+    private final Map<RequestId, Held> heldFinishes = new java.util.HashMap<>();
+
+    private final Object waiterLock = new Object();
+
     /** 超时清理定时器 */
     private final ScheduledExecutorService timeoutCleaner = Executors.newScheduledThreadPool(1, r -> {
         Thread t = new Thread(r, "RequestManager-TimeoutCleaner");
@@ -180,6 +190,52 @@ public class RequestManager {
                 .addKeyValue("requestId", requestId)
                 .addKeyValue("channel", channel)
                 .log("Registered waiter for request {}, channel: {}", requestId, channel);
+    }
+
+    /**
+     * 登記等待連線；結果已經先好了（{@link #waiterOrHold} 留著）時不登記，改回傳那則訊息讓呼叫端直接送出。
+     *
+     * @return 先好的結果訊息，沒有時為 null
+     */
+    public Object registerWaiterOrTakeHeld(RequestId requestId, Channel channel) {
+        synchronized (waiterLock) {
+            purgeExpiredHeld();
+            Held held = heldFinishes.remove(requestId);
+            if (held != null) {
+                return held.message();
+            }
+            registerWaiter(requestId, channel);
+            return null;
+        }
+    }
+
+    /**
+     * 取得等待連線；還沒登記時把 message 留著，等 {@link #registerWaiterOrTakeHeld} 取走。
+     *
+     * @return 等待連線，沒有時為 null（message 已留著）
+     */
+    public Channel waiterOrHold(RequestId requestId, Object message) {
+        synchronized (waiterLock) {
+            Channel ch = requestWaiters.get(requestId);
+            if (ch != null) {
+                return ch;
+            }
+            purgeExpiredHeld();
+            heldFinishes.put(requestId, new Held(message, System.currentTimeMillis()));
+            return null;
+        }
+    }
+
+    /** 目前留著的結果數（測試用） */
+    int heldFinishCount() {
+        synchronized (waiterLock) {
+            return heldFinishes.size();
+        }
+    }
+
+    private void purgeExpiredHeld() {
+        long cutoff = System.currentTimeMillis() - HELD_FINISH_TTL_MS;
+        heldFinishes.values().removeIf(h -> h.at() < cutoff);
     }
 
     /**

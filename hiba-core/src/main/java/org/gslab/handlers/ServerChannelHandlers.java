@@ -230,7 +230,15 @@ public class ServerChannelHandlers {
 
             // Register waiter channel - always update to ensure latest waiting channel is used
             // This replaces the old ChannelRegistry.registerRequestWaiter() pattern
-            requestManager.registerWaiter(msg.getRequestId(), ctx.channel());
+            // 結果可能比這條等待連線先好（broker 很快做完、這條連線要先做 TLS 確認），那時結果先留著，這裡補送
+            Object held = requestManager.registerWaiterOrTakeHeld(msg.getRequestId(), ctx.channel());
+            if (held != null) {
+                log.atInfo()
+                        .addKeyValue("requestId", requestId)
+                        .log("Result was ready before this waiting connection; sending it now");
+                ctx.channel().writeAndFlush(held);
+                return;
+            }
 
             log.atDebug()
                     .addKeyValue("requestId", requestId)
@@ -818,17 +826,11 @@ public class ServerChannelHandlers {
                         .addKeyValue("requestName", requestName)
                         .log("brokerRouteList is null or empty in original request information");
 
-                // Try waiter channel first, fallback to originChannel
-                Channel requestNodeChannelOnError = requestManager.getWaiterChannel(requestId);
-                if (requestNodeChannelOnError == null) {
-                    RequestContext errorCtx = requestManager.getRequest(actualRequestKey);
-                    requestNodeChannelOnError = errorCtx != null ? errorCtx.originChannel : null;
-                }
-
-                if (requestNodeChannelOnError != null) {
-                    requestNodeChannelOnError.writeAndFlush(new RequestFinishMessage(
-                            createErrorResult("Broker route list missing in original request information")));
-                }
+                RequestContext errorCtx = requestManager.getRequest(actualRequestKey);
+                sendFinish(
+                        requestId,
+                        errorCtx != null ? errorCtx.originChannel : null,
+                        createErrorResult("Broker route list missing in original request information"));
                 // Cleanup both RequestContext and waiter
                 requestManager.removeRequest(actualRequestKey);
                 if (!actualRequestKey.equals(lookupKey)) {
@@ -912,8 +914,10 @@ public class ServerChannelHandlers {
                                 .addKeyValue("currentBrokerRoute", currentBrokerRoute)
                                 .addKeyValue("requestName", requestName)
                                 .log("Lower broker info not found in reverseChannelList");
-                        requestNodeChannel.writeAndFlush(new RequestFinishMessage(
-                                createErrorResult("Lower broker info not found for route: " + currentBrokerRoute)));
+                        sendFinish(
+                                requestId,
+                                requestNodeChannel,
+                                createErrorResult("Lower broker info not found for route: " + currentBrokerRoute));
                         // Cleanup both RequestContext and waiter
                         requestManager.removeRequest(actualRequestKey);
                         if (!actualRequestKey.equals(lookupKey)) {
@@ -934,7 +938,7 @@ public class ServerChannelHandlers {
                         .addKeyValue("requestName", requestName)
                         .addKeyValue("channelInfo", requestNodeChannel)
                         .log("Sending final RequestFinishMessage to original requester");
-                requestNodeChannel.writeAndFlush(new RequestFinishMessage(result));
+                sendFinish(requestId, requestNodeChannel, result);
 
                 // Clean up both RequestContext and waiter
                 requestManager.removeRequest(actualRequestKey);
@@ -958,8 +962,10 @@ public class ServerChannelHandlers {
                         .log("Error in handleBrokerRouteAndFinish");
                 // Try to send error response
                 try {
-                    requestNodeChannel.writeAndFlush(new RequestFinishMessage(
-                            createErrorResult("Error processing broker route: " + e.getMessage())));
+                    sendFinish(
+                            requestId,
+                            requestNodeChannel,
+                            createErrorResult("Error processing broker route: " + e.getMessage()));
                     // Cleanup both RequestContext and waiter
                     requestManager.removeRequest(actualRequestKey);
                     if (!actualRequestKey.equals(lookupKey)) {
@@ -994,6 +1000,27 @@ public class ServerChannelHandlers {
                     .addKeyValue("requestId", requestId)
                     .addKeyValue("requestName", requestName)
                     .log("can't handle request");
+        }
+
+        /**
+         * 把結果送給請求節點的等待連線（WaitingRequestMessage 登記的）。
+         * 等待連線還沒登記（結果比它先好）時：結果先留在 RequestManager，等待連線登記時補送；
+         * 同時照舊送一份到 fallback（原本的請求連線）。
+         */
+        private void sendFinish(RequestId requestId, Channel fallback, Map<String, Object> result) {
+            Channel waiter = requestManager.waiterOrHold(requestId, new RequestFinishMessage(result));
+            if (waiter != null) {
+                waiter.writeAndFlush(new RequestFinishMessage(result));
+                return;
+            }
+            log.atInfo()
+                    .addKeyValue("requestId", requestId)
+                    .log(
+                            "Result is ready before the requester's waiting connection; holding it for up to {} s",
+                            RequestManager.HELD_FINISH_TTL_MS / 1000);
+            if (fallback != null && fallback.isActive()) {
+                fallback.writeAndFlush(new RequestFinishMessage(result));
+            }
         }
 
         private Map<String, Object> createErrorResult(String errorMessage) {
