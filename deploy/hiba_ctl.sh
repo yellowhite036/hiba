@@ -173,7 +173,8 @@ cmd_log() {
     [ $# -ge 2 ] || die "用法：log <節點> '<grep 字串>' [行數]"
     local pat="$2" lines="${3:-10}"
     _log() {
-        on "$1" -- bash -s -- "$pat" "$lines" <<'EOF'
+        # ssh 把參數接成一行字串交給遠端 shell：有空格的字串要先加引號
+        on "$1" -- bash -s -- "$(printf %q "$pat")" "$(printf %q "$lines")" <<'EOF'
 grep -a -E -- "$1" ~/HiBA/logs/hiba.log | tail -n "$2" \
   | grep -o '"epochSecond":[0-9]*\|"message":"[^"]*"' | paste - - \
   | while read -r e m; do echo "$(date -d "@${e#*:}" +%m-%d\ %T) $m"; done
