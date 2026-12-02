@@ -7,6 +7,7 @@ import java.nio.ByteBuffer;
 import java.nio.channels.DatagramChannel;
 import java.util.Map;
 import org.gslab.sdns.HiBANetwork;
+import org.gslab.security.ElectionAuth;
 
 class MulticastPublisher {
 
@@ -20,7 +21,8 @@ class MulticastPublisher {
 
             datagramChannel = DatagramChannelBuilder.bindChannel(null)
                     .setOption(StandardSocketOptions.IP_MULTICAST_IF, networkInterface);
-            ByteBuffer byteBuffer = ByteBuffer.wrap(map.toString().getBytes());
+            // 加上 TPM 簽章（ek、ts、sig），見 ElectionAuth
+            ByteBuffer byteBuffer = ByteBuffer.wrap(ElectionAuth.sign(map).toString().getBytes());
             datagramChannel.send(byteBuffer, DatagramChannelBuilder.inetSocketAddr());
             return true;
         } catch (IOException | IllegalArgumentException e) {

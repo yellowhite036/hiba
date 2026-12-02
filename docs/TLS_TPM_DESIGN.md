@@ -182,8 +182,8 @@ C2a 之後 broker 收進來的名稱都對得上 EK。剩下兩個缺口：
 
 - `clients`、`reverseChannelList` 等內部表不改用 EK 當 key：名稱已綁 EK、任務走已驗證的連線，改 key 牽動轉發與 M1 全部路徑，安全上沒有多得到什麼。
 - M1 憑證的 `targetNode` 不加 EK：任務只會經已綁定的連線送到那台，加欄位要換簽章格式（`HIBA-AUTH-V2`）、新舊版互不相容。
-- 同網段 multicast 選 broker 的 UDP 訊息沒有簽章（可被同網段設備偽造），另列。
-- accounting server 給的 broker 清單只有位址、沒有 EK（非 CrossSite 的關聯路徑），另列。
+- 同網段 multicast 選 broker 的 UDP 訊息沒有簽章（可被同網段設備偽造）→ 第 8 節。
+- accounting server 給的 broker 清單只有位址、沒有 EK（非 CrossSite 的關聯路徑）→ 第 8 節。
 
 **單元測試：** `ChannelTlsTest.enforceRejectsUnexpectedPeer`、`expectedPeerIsAccepted`、`pinMatching`；
 `NodeIdentityBindingTest.bindingsSurviveRestart`、`unreadableFileStartsEmpty`；`CrossSiteTest.pinsUpperBrokerEk`。
@@ -213,3 +213,53 @@ C2a 之後 broker 收進來的名稱都對得上 EK。剩下兩個缺口：
 - C2b-3：重啟 173 後記錄 `[Identity] Loaded 3 name binding(s) from ./identity_bindings.json`，12 重新拿到 port（9001）並記錄 EK。
 - C2b-4：11、12 都設成 205 的 EK；當上 broker 的 11 記錄 `[TLS] Rejected /192.168.1.173:8091: expected EK 7C55477C424BC1EE… at /192.168.1.173:8091,
   but the peer is EK 621EB343B8E83413…`，連不上 173。改成 `621EB343B8E83413` 後 `[CrossSite] Connected to upper broker 192.168.1.173`。
+
+## 8. C2 收尾：選舉廣播簽章、broker 清單帶 EK
+
+**缺口：**
+
+1. 同網段的選舉廣播（UDP multicast，env.json `multicastIP`／`multicastPort`，實機是 `230.0.0.1:4322`：`init`、`brokerBroadcast`、`highestScoreBroadcast`、`checkVoteTimeout`）
+   是明文。同網段任何一台機器（不必是已登記設備）都能假裝 broker 讓新節點去連它、用高分 `brokerBroadcast` 逼現任 broker 讓位、
+   或在選舉時灌票。C1 讓它連不上，但選舉一直被打亂（服務中斷）。
+2. accounting server 回的 broker 清單只有位址：下層 broker 用清單找上層時，C1 只確認連上的是「某台已登記設備」。
+
+**做法：**
+
+| 項目 | 內容 |
+|---|---|
+| `security/ElectionAuth` | 送出（`MulticastPublisher`）時加 `ek`、`ts`、`sig`：TPM 簽 `HIBA-MCAST-V1`＋EK＋時間＋其他欄位（依鍵排序，先做和接收端相同的去空白處理）。簽章用 base64url 無補位（廣播格式用「,」「=」切字串）。同樣內容 30 秒內沿用簽章，不會每次都叫 TPM |
+| 收到時（`MulticastReceiver`） | EK 在鏈上有效、簽章正確、時間差 ≤ 2 分鐘；名稱已綁定 EK（`identity_bindings.json`）時要一致。同一則簽章驗過就記住結果 |
+| env.json `TransferSecurity.electionAuth` | `off`／`log`／`enforce`，程式內預設 `log`：沒通過時寫 `[Election] Would reject (electionAuth=log) …` 照常處理；`enforce` 寫 `[Election] Rejected …` 並忽略。同一來源、同一原因每分鐘最多一行 |
+| broker 清單 | accounting server（或代理的根網段 broker）記下每個下層 broker 登入 acct 連線時驗證過的 EK（TLS 身分優先，其次訊息簽章），`GetBrokerListResponse` 多帶 `brokerEks`（位址 → EK）。同一位址出現不同 EK（不同站點用了相同私有位址）時那個位址不帶 EK |
+| 下層 broker | 拿到清單時 `PeerPins.pinBrokerList`（log `[Identity] Broker list: <位址> belongs to EK …`）；之後連到這些位址的 TLS 連線，對方必須是那個 EK（`CrossSite.upperBrokerEks` 優先）。每次取得清單整份換掉，1 小時沒更新就不用 |
+| 新舊版相容 | `GetBrokerListResponse` 的 `serialVersionUID` 固定為原本自動算出的值（`-8821368594654994162`），已在 pi 上用舊 jar 與新類別互相讀寫確認；舊版收到有簽章的廣播會忽略多的欄位 |
+
+**擋不了的：** 已登記設備謊報分數（分數是自己報的）；有效時間內原封不動重送別人的廣播（內容不變）。
+
+**單元測試：** `ElectionAuthTest`（8 項）：經過實際的字串格式仍能驗證、竄改分數／位址、未簽章、未登記、過期、
+名稱綁別的 EK、三種模式、簽章沿用、沒有 TPM、broker 清單的對應與過期、`GetBrokerListResponse` 序列化。
+
+| # | 情境 | 預期 |
+|---|---|---|
+| C2c-1 | 部署後（預設 log） | 各台 `[Election] electionAuth=log`；觀察 10 分鐘以上沒有 `[Election] Would reject` |
+| C2c-2 | 換版後 173、11 重新連 accounting server | `Received broker list: [...] (EKs for [...])`、`[Identity] Broker list: 192.168.1.173 belongs to EK 621EB343…`；11 連 173 沒有 `expected EK` |
+| C2c-3 | 5 台 `electionAuth` 改 `enforce` 後重啟 | 拓撲恢復（173 broker，141、205、11 在下層，12 在 11 下）；沒有 `[Election] Rejected` |
+| C2c-4 | enforce 下，從 141 送一則偽造、沒有簽章的高分 `brokerBroadcast` | 173 記錄 `[Election] Rejected brokerBroadcast from FakeBroker …: unsigned broadcast`，沒有讓位 |
+
+**實機結果（2026-12-02，jar `c2f93b85`，electionAuth=log）：**
+
+- C2c-1：5 台都記錄 `[Election] electionAuth=log`。`Would reject … unsigned broadcast` 只出現在換版期間（21:52～21:53，送出的 173、12 還是舊版）；
+  全部換完（21:55:53）後 141、205 持續收到 173 每 5 秒的簽章信標，沒有再出現警告。
+- C2c-2：11 記錄 `Received broker list: [192.168.1.173] (EKs for [192.168.1.173])`、`[Identity] Broker list: 192.168.1.173 belongs to EK 621EB343…`；
+  173 記錄 `[Identity] Broker list: 10.10.2.11 belongs to EK C3D5F6F8…`；沒有 `expected EK`。拓撲與換版前相同，11、205 的 getFile 都成功。
+
+**改成 enforce（2026-12-02 22:02～22:06）：** 5 台 env.json 加 `"electionAuth": "enforce"`（原檔備份 `~/HiBA/env.json.before-election`），
+用管理服務依序重啟 12、141、205 → 11 → 173。
+
+- C2c-3：5 台都記錄 `[Election] electionAuth=enforce`。期間在 enforce 下完成三次選舉（22:03 11、22:04 141、22:05 173），
+  沒有任何 `[Election] Rejected`、`expected EK`；11、205 的 getFile 都成功。
+  注意（原本的行為，與簽章無關）：重啟根 broker 173 時，141、205 先選出 141，173 回來後只當 client，
+  而 11 的 `CrossSite.upperBrokers` 寫死 173，變成 11 掛在不是 broker 的 173 下面。重啟 141 讓 173 重新當選後恢復。
+- C2c-4：從 141 送到 `230.0.0.1:4322` 兩種偽造的 `brokerBroadcast`（`mandatory=true`、`score=999`）各 3 次：
+  173、141、205 都記錄 `[Election] Rejected brokerBroadcast from FakeBroker (192.168.1.141): unsigned broadcast` 與
+  `… from FakeSigned …: signature is invalid: Bad signature length …`（冒用 141 的 EK、簽章是假的），各只寫一行；173 沒有讓位，拓撲不變。

@@ -11,6 +11,7 @@ import java.util.HashMap;
 import java.util.Map;
 import org.gslab.sdns.HiBAInitial;
 import org.gslab.sdns.HiBANetwork;
+import org.gslab.security.ElectionAuth;
 
 public class MulticastReceiver implements Runnable {
 
@@ -76,6 +77,11 @@ public class MulticastReceiver implements Runnable {
 
                         if (information.get("nodeName").equals(HiBAInitial.nodeName)
                                 & !information.get("mode").equals("highestScoreBroadcast")) {
+                            continue;
+                        }
+                        // 選舉廣播要有已登記設備的 TPM 簽章（electionAuth=enforce 時不處理沒通過的）
+                        if (!ElectionAuth.admit(information, String.valueOf(information.get("ip")))) {
+                            membershipKey.drop();
                             continue;
                         }
                         if (information.get("mode").equals("checkVoteTimeout")) {

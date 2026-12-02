@@ -304,13 +304,13 @@ flowchart TB
 | 版本核准上鏈 | `ReleaseRegistry` | G1、鏈 3 | 待做 |
 | 公開鏈 | 加密入口紀錄、私有鏈錨定（4.4） | 入口紀錄 | 待做 |
 | **C1** | 節點間 TLS，金鑰由 TPM 背書並對照鏈上身分（`TLS_TPM_DESIGN.md`） | 無 | ✅ 2026-12-01 部署（`d2d403b0`），C-1～C-6 通過，全部節點 `enforce` |
-| **C2** | 用 EK 識別設備：C2a ✅ broker 登記下層時名稱綁 EK（d20beb09）；C2b 綁定存檔、反向通道與 CrossSite 上層連線確認對方 EK（見 TLS_TPM_DESIGN 第 7 節）；multicast 選舉簽章、acct broker 清單帶 EK 另列 | C1 | 正式跨網路前必做 |
+| **C2** | 用 EK 識別設備：C2a ✅ broker 登記下層時名稱綁 EK（d20beb09）；C2b 綁定存檔、反向通道與 CrossSite 上層連線確認對方 EK（見 TLS_TPM_DESIGN 第 7 節）；C2 收尾 ✅ multicast 選舉 TPM 簽章（`electionAuth` 全部 enforce）、acct broker 清單帶 EK（`c2f93b85`，TLS_TPM_DESIGN 第 8 節） | C1 | ✅ 2026-12-02 |
 | 入口紀錄 | `GatewayRegistry`；取代 `upperBrokers`；多入口與根站點容錯 | C | 待做 |
 | 轉送＋B4 | 站點轉送；上層送檔改走 HiBA 連線，移除反向 SSH 通道 | C | 待做 |
 | 硬體 TPM | Validator 與入口 broker 改用硬體 TPM | — | 部署時處理 |
 | **M1 小修** | 8092 送任務只接受本機；`allowedServices` 為空時警告 | 無 | ✅ 2026-12-01 部署（`f79b5889`），X4 通過 |
 | **M1 第二版** | 原始任務＋發起者簽章進簽章內容；本機規則審核；提案者不投自己；門檻可設定；只問目標網域（6.1） | G2（規則同步） | 待做，協定一次改完 |
-| 單機操作工具 | `deploy/hiba_ctl.sh`：透過 SSH 對所有節點下指令、部署、測試 | 無 | 已寫，待裝金鑰後實測 |
+| 單機操作工具 | `deploy/hiba_ctl.sh`：透過 SSH 對所有節點下指令、部署、測試 | 無 | ✅ 2026-12-02 可用（11、12 經 173 跳板） |
 | HiBA 管理服務 | 操作者簽章的固定管理操作，透過 HiBA 送到任何節點（含異地）（6.2） | 第一版不依賴；正式版依賴 M1 第二版 | ✅ 第一版 2026-12-02 部署（`435b516a`），A-1～A-5 通過；操作者寫在 env.json、restart 不需核准（`ADMIN_SERVICE.md`） |
 
 建議順序：

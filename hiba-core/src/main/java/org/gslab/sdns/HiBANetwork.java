@@ -125,6 +125,8 @@ public class HiBANetwork implements SdnNetwork {
     // heartbeat broker
     // list.
     private final ArrayList<String> brokerList = new ArrayList<>(); // Accounting server returns all broker lists used
+    // broker 位址 → 它登入 acct 連線時驗證過的 EK（C2，和 brokerList 一起回給下層 broker）；兩者都用 brokerList 當鎖
+    private final Map<String, String> brokerEks = new HashMap<>();
     // by
     // lower brokers.
 
@@ -192,6 +194,27 @@ public class HiBANetwork implements SdnNetwork {
 
     public static final Map<String, Object> reverseChannelList = new ConcurrentHashMap<>(); // Netty 與分派執行緒都會存取
     public static final ArrayList<String> usingPort = new ArrayList<>();
+
+    /** 這條連線對方的 EK：TLS 身分確認過的優先，其次是訊息 TPM 簽章驗證過的；都沒有時為 null */
+    static String peerEk(Channel channel) {
+        if (channel == null) {
+            return null;
+        }
+        String ek = channel.attr(ChannelTls.TLS_PEER_EK).get();
+        if (ek == null || ek.isBlank()) {
+            ek = channel.attr(MessageTPMVerifyHandler.PEER_EK_FINGERPRINT).get();
+        }
+        return ek == null || ek.isBlank() ? null : ek;
+    }
+
+    /** 本機 EK（沒有 TPM 或讀取失敗時為 null） */
+    static String selfEk() {
+        try {
+            return HiBAInitial.tpmService == null ? null : HiBAInitial.tpmService.getEKFingerprint();
+        } catch (Exception e) {
+            return null;
+        }
+    }
 
     /** usingPort 由多個執行緒修改：一律在 synchronized (usingPort) 內存取；送給上層時用複本 */
     static ArrayList<String> usingPortSnapshot() {
@@ -536,7 +559,13 @@ public class HiBANetwork implements SdnNetwork {
                         channel.pipeline().addLast(new SimpleChannelInboundHandler<GetBrokerList>() {
                             @Override
                             protected void channelRead0(ChannelHandlerContext ctx, GetBrokerList msg) {
-                                ctx.channel().writeAndFlush(new GetBrokerListResponse(brokerList));
+                                ArrayList<String> list;
+                                Map<String, String> eks;
+                                synchronized (brokerList) { // 清單由 keep-alive 執行緒更新，複製一份再送
+                                    list = new ArrayList<>(brokerList);
+                                    eks = new HashMap<>(brokerEks);
+                                }
+                                ctx.channel().writeAndFlush(new GetBrokerListResponse(list, eks));
                             }
                         });
 
@@ -1151,7 +1180,11 @@ public class HiBANetwork implements SdnNetwork {
                                         (GetBrokerListResponse) sendMessage(acctHost, new GetBrokerList());
                                 if (response != null) {
                                     acctResponseBrokerList = response.getBrokerList();
-                                    logger.atInfo().log("Received broker list: {}", acctResponseBrokerList);
+                                    logger.atInfo().log(
+                                            "Received broker list: {} (EKs for {})",
+                                            acctResponseBrokerList,
+                                            response.getBrokerEks().keySet());
+                                    PeerPins.pinBrokerList(response.getBrokerEks());
                                     ChannelFuture connectFuture =
                                             connectTo(clientBootstrap, acctHost, AcctRole.acctPort());
                                     if (accountingServerChannel != null) {
@@ -1300,7 +1333,11 @@ public class HiBANetwork implements SdnNetwork {
                                         (GetBrokerListResponse) sendMessage(accountingServerHost, new GetBrokerList());
                                 if (response != null) {
                                     acctResponseBrokerList = response.getBrokerList();
-                                    logger.atInfo().log("Received broker list: {}", acctResponseBrokerList);
+                                    logger.atInfo().log(
+                                            "Received broker list: {} (EKs for {})",
+                                            acctResponseBrokerList,
+                                            response.getBrokerEks().keySet());
+                                    PeerPins.pinBrokerList(response.getBrokerEks());
                                     acctResponseBrokerList.remove(LOCAL_IP);
                                 }
                             } catch (Exception e) {
@@ -1851,7 +1888,10 @@ public class HiBANetwork implements SdnNetwork {
                 acctServer = null;
             }
             acctLowerBroker.clear();
-            brokerList.clear();
+            synchronized (brokerList) {
+                brokerList.clear();
+                brokerEks.clear();
+            }
             logger.atInfo().log("This node is no longer the accounting server.");
         }
     }
@@ -1980,7 +2020,10 @@ public class HiBANetwork implements SdnNetwork {
                 Set<Channel> clientSet = new HashSet<>(acctLowerBroker.keySet());
                 counterSet.removeAll(clientSet);
                 counter.keySet().removeAll(counterSet);
-                brokerList.clear();
+                // 先建好新的清單再一次換上（不在持有鎖時關連線，避免和 Netty 執行緒互等）
+                ArrayList<String> newList = new ArrayList<>();
+                Map<String, String> newEks = new HashMap<>();
+                Set<String> ambiguous = new HashSet<>();
 
                 // keep alive count
                 acctLowerBroker.forEach((channel, info) -> {
@@ -1995,7 +2038,16 @@ public class HiBANetwork implements SdnNetwork {
                             }
                         } else {
                             String address = info.toString().split("=")[1];
-                            brokerList.add(address);
+                            newList.add(address);
+                            String ek = peerEk(channel);
+                            if (ek != null && !ambiguous.contains(address)) {
+                                String other = newEks.putIfAbsent(address, ek);
+                                if (other != null && !other.equalsIgnoreCase(ek)) {
+                                    // 不同站點的 broker 用了同一個私有位址：這個位址不帶 EK（下層只做 C1 的檢查）
+                                    newEks.remove(address);
+                                    ambiguous.add(address);
+                                }
+                            }
                         }
                     } else {
                         counter.put(channel, new AtomicInteger(0));
@@ -2003,8 +2055,18 @@ public class HiBANetwork implements SdnNetwork {
                 });
                 // 根網段的 broker 代理 accounting server 時，它自己也是 broker 清單的一員：
                 // 第二層的 broker 要靠這份清單比對出它是上層
-                if (AcctRole.isActing() && LOCAL_IP != null && !brokerList.contains(LOCAL_IP)) {
-                    brokerList.add(LOCAL_IP);
+                if (AcctRole.isActing() && LOCAL_IP != null && !newList.contains(LOCAL_IP)) {
+                    newList.add(LOCAL_IP);
+                    String self = selfEk();
+                    if (self != null && !ambiguous.contains(LOCAL_IP)) {
+                        newEks.put(LOCAL_IP, self);
+                    }
+                }
+                synchronized (brokerList) {
+                    brokerList.clear();
+                    brokerList.addAll(newList);
+                    brokerEks.clear();
+                    brokerEks.putAll(newEks);
                 }
             }
         }
