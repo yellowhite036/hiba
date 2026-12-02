@@ -31,7 +31,7 @@ set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$SCRIPT_DIR/.." && pwd)"
 CONF="${HIBA_NODES:-$SCRIPT_DIR/hiba_nodes.conf}"
-DEFAULT_TESTS="HttpTaskSourceTest,AuthorizationServiceTest,CrossSiteTest,FileTransferSecurityTest"
+DEFAULT_TESTS="HttpTaskSourceTest,AuthorizationServiceTest,CrossSiteTest,FileTransferSecurityTest,ChannelTlsTest,NodeIdentityBindingTest,RequestManagerHeldFinishTest"
 SSH_OPTS=(-o ConnectTimeout=8 -o ServerAliveInterval=15 -o StrictHostKeyChecking=accept-new)
 
 die() { echo "✘ $*" >&2; exit 1; }
@@ -64,7 +64,8 @@ resolve() {  # 節點參數 → 名稱清單
 }
 
 ssh_args() {  # 名稱 → ssh 參數
-    local n="$1" a=("${SSH_OPTS[@]}" -p "${N_PORT[$n]}")
+    local n="$1"
+    local a=("${SSH_OPTS[@]}" -p "${N_PORT[$n]}")  # 要分開寫：同一個 local 裡 $n 還沒設定
     [ -n "${N_JUMP[$n]}" ] && a+=(-J "${N_JUMP[$n]}")
     printf '%s\n' "${a[@]}" "${N_TARGET[$n]}"
 }
