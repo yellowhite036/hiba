@@ -38,4 +38,37 @@ class RequestManagerHeldFinishTest {
         assertThat(manager.registerWaiterOrTakeHeld(RequestId.of("55021864-e273-4936-8c0f-dd9cd15c6aac"), new EmbeddedChannel())).isNull();
         assertThat(manager.heldFinishCount()).isEqualTo(1);
     }
+
+    @Test
+    void awaitWaiterWaitsForRemoteRequester() throws Exception {
+        manager.expectWaiter(id);
+        EmbeddedChannel waiter = new EmbeddedChannel();
+        Thread t = new Thread(() -> {
+            try {
+                Thread.sleep(300);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+            manager.registerWaiterOrTakeHeld(id, waiter); // 等待連線晚一點才到
+        });
+        t.start();
+        assertThat(manager.awaitWaiter(id, 3_000)).isSameAs(waiter);
+        t.join();
+    }
+
+    @Test
+    void awaitWaiterDoesNotWaitForLocalRequests() throws Exception {
+        long start = System.currentTimeMillis();
+        assertThat(manager.awaitWaiter(id, 3_000)).isNull(); // 沒有 expectWaiter：本機請求，不等
+        assertThat(System.currentTimeMillis() - start).isLessThan(500);
+    }
+
+    @Test
+    void awaitWaiterGivesUp() throws Exception {
+        manager.expectWaiter(id);
+        long start = System.currentTimeMillis();
+        assertThat(manager.awaitWaiter(id, 300)).isNull();
+        assertThat(System.currentTimeMillis() - start).isGreaterThanOrEqualTo(300);
+        assertThat(manager.awaitWaiter(id, 3_000)).isNull(); // 只等一次
+    }
 }

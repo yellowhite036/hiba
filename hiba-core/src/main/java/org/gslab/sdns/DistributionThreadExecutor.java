@@ -525,7 +525,16 @@ public class DistributionThreadExecutor implements Runnable {
         }
     }
 
+    /** 遠端請求的等待連線最多等這麼久（見 RequestManager.awaitWaiter） */
+    static final long WAITER_GRACE_MS = 5_000;
+
     private void handleTaskForwardingAndResult(RequestId requestId, AtomicInteger requestDistributeTier) {
+        // 任務比請求節點的等待連線先做完時，先等它登記，檔案和結果才送得出去
+        try {
+            requestManager.awaitWaiter(requestId, WAITER_GRACE_MS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
         // requestId is guaranteed non-null from HTTP layer
         logger.atDebug().addKeyValue("requestId", requestId).log("Handling task forwarding");
         Map<String, Object> result = org.gslab.task.TaskForwardingHandler.handleTaskForwarding(

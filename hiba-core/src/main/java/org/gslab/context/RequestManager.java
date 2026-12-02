@@ -45,6 +45,9 @@ public class RequestManager {
 
     private final Object waiterLock = new Object();
 
+    /** 遠端節點送來、由本機分派的請求：請求節點之後會用另一條連線送 WaitingRequestMessage */
+    private final Map<RequestId, Long> expectedWaiters = new ConcurrentHashMap<>();
+
     /** 超时清理定时器 */
     private final ScheduledExecutorService timeoutCleaner = Executors.newScheduledThreadPool(1, r -> {
         Thread t = new Thread(r, "RequestManager-TimeoutCleaner");
@@ -224,6 +227,50 @@ public class RequestManager {
             heldFinishes.put(requestId, new Held(message, System.currentTimeMillis()));
             return null;
         }
+    }
+
+    /** 記下這個請求之後會有等待連線（遠端節點送來、本機收下分派時呼叫） */
+    public void expectWaiter(RequestId requestId) {
+        long now = System.currentTimeMillis();
+        if (expectedWaiters.size() > 1000) {
+            expectedWaiters.values().removeIf(t -> t < now - 600_000);
+        }
+        expectedWaiters.put(requestId, now);
+    }
+
+    /** 不再等這個請求的等待連線（例如佇列滿了、沒有收下） */
+    public void unexpectWaiter(RequestId requestId) {
+        expectedWaiters.remove(requestId);
+    }
+
+    /**
+     * 要送檔案與結果給請求節點前呼叫：遠端請求的等待連線還沒登記時，最多等 maxMs。
+     * 任務很快做完時（例如 1 秒內），請求節點的等待連線可能還在做 TLS 確認；不等的話檔案和結果都送不出去。
+     *
+     * @return 等待連線；不是遠端請求、或等不到時為 null（本機請求的結果另外處理）
+     */
+    public Channel awaitWaiter(RequestId requestId, long maxMs) throws InterruptedException {
+        Long expectedSince = expectedWaiters.remove(requestId);
+        Channel ch = requestWaiters.get(requestId);
+        if (expectedSince == null || ch != null) {
+            return ch;
+        }
+        long start = System.currentTimeMillis();
+        long end = start + maxMs;
+        while (System.currentTimeMillis() < end) {
+            Thread.sleep(50);
+            ch = requestWaiters.get(requestId);
+            if (ch != null) {
+                logger.atInfo()
+                        .addKeyValue("requestId", requestId)
+                        .log("Waited {} ms for the requester's waiting connection", System.currentTimeMillis() - start);
+                return ch;
+            }
+        }
+        logger.atWarn()
+                .addKeyValue("requestId", requestId)
+                .log("The requester's waiting connection did not arrive within {} ms", maxMs);
+        return null;
     }
 
     /** 目前留著的結果數（測試用） */

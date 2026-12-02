@@ -190,8 +190,24 @@ public class HiBANetwork implements SdnNetwork {
 
     final SimpleDateFormat dateFormat = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS");
 
-    public static final Map<String, Object> reverseChannelList = new HashMap<>();
+    public static final Map<String, Object> reverseChannelList = new ConcurrentHashMap<>(); // Netty 與分派執行緒都會存取
     public static final ArrayList<String> usingPort = new ArrayList<>();
+
+    /** usingPort 由多個執行緒修改：一律在 synchronized (usingPort) 內存取；送給上層時用複本 */
+    static ArrayList<String> usingPortSnapshot() {
+        synchronized (usingPort) {
+            return new ArrayList<>(usingPort);
+        }
+    }
+
+    static void addUsingPort(int port) {
+        synchronized (usingPort) {
+            String p = String.valueOf(port);
+            if (!usingPort.contains(p)) {
+                usingPort.add(p);
+            }
+        }
+    }
     /** 下層 broker 的 EK → 上次分配給它的反向通道 port（重連時沿用，C2a） */
     private static final Map<String, Integer> reversePortByEk = new java.util.concurrent.ConcurrentHashMap<>();
 
@@ -559,7 +575,9 @@ public class HiBANetwork implements SdnNetwork {
                                     info.put("port", String.valueOf(previousPort));
                                     info.put("ip", lowerLayerAddress);
                                     info.put("ek", senderEk);
-                                    reverseChannelList.put(nodeName, info);
+                                    if (nodeName != null) {
+                                        reverseChannelList.put(nodeName, info);
+                                    }
                                     PeerPins.pinReversePort(previousPort, senderEk);
                                     logger.atInfo().log("The {} is using port {} (same as before)", nodeName, previousPort);
                                     String resConnectionTime = Long.toString(System.currentTimeMillis());
@@ -580,6 +598,7 @@ public class HiBANetwork implements SdnNetwork {
                                     // }
                                     // System.out.println("Local使用中的Port: " + usingPort + " / LowerNode使用中的Port" +
                                     // nodeUsedPort);
+                                    synchronized (usingPort) { // 檢查與登記之間不能被別的請求插隊
                                     for (port = 9000; port <= 9399; port++) {
                                         // if (!reverseChannelList.containsValue(port)) {
                                         if (!usingPort.contains(String.valueOf(port))
@@ -597,20 +616,19 @@ public class HiBANetwork implements SdnNetwork {
                                                 // 之後經這個 port 送檔時，對方必須是這個 EK（C2b）
                                                 PeerPins.pinReversePort(port, senderEk);
                                             }
-                                            reverseChannelList.put(nodeName, info);
+                                            if (nodeName != null) {
+                                                reverseChannelList.put(nodeName, info);
+                                            }
                                             logger.atInfo()
                                                     .addKeyValue("nodeName", nodeName)
                                                     .addKeyValue("port", port)
                                                     .log("The {} is using port {}", nodeName, port);
-                                            /*
-                                             * 該部分usingPort先這樣寫，後續仍需要修改。
-                                             * 原因: 每次有下層Broker連線時，都會將其使用的Port add到List中，斷線不會清除。
-                                             * 之後可以改成Map格式 -> nodeName: usedPort
-                                             * 這樣下層節點離線時，可以從Leave判斷那邊去刪掉以使用的Port。
-                                             */
-                                            usingPort.add(String.valueOf(port));
+                                            // 斷線時不釋放：舊的 SSH 通道可能還佔著這個 port。同一個 EK 重連會沿用同一個 port
+                                            // （reversePortByEk），所以這份清單最多和下層設備數一樣多，不會一直增加
+                                            addUsingPort(port);
                                             break;
                                         }
+                                    }
                                     }
                                     String resConnectionTime = Long.toString(System.currentTimeMillis());
                                     String ciphertext = AESUtil.encryptAES(HiBAInitial.pubKey, resConnectionTime);
@@ -1167,6 +1185,11 @@ public class HiBANetwork implements SdnNetwork {
                             }
                             break;
                         }
+                        if (AcctRole.isRootTier()) {
+                            // 根網段（與 accounting server 同網段）的 broker 沒有上層：只需要上面的 accounting server 連線，
+                            // 不再用 broker 清單找上層（以前每分鐘寫一次 "Could not find the Upper layer Broker"）
+                            break;
+                        }
                         if (accountingServerChannel == null & brokerChannel == null) {
                             if (tcpScanning) {
                                 logger.atInfo().log(
@@ -1202,7 +1225,7 @@ public class HiBANetwork implements SdnNetwork {
                                                                         LOCAL_IP,
                                                                         HiBAInitial.nodeName,
                                                                         connectionTime,
-                                                                        usingPort));
+                                                                        usingPortSnapshot()));
                                                 String brokerDeviceName = response.getUpperLayerDeviceName();
                                                 String brokerIP = response.getUpperLayerAddress();
                                                 String pubKey = response.getPubKey();
@@ -1223,7 +1246,7 @@ public class HiBANetwork implements SdnNetwork {
                                                                 brokerDeviceName,
                                                                 brokerIP,
                                                                 port);
-                                                        usingPort.add(String.valueOf(port));
+                                                        addUsingPort(port);
                                                     }
                                                 }
                                                 if (connectFuture.isSuccess() && response != null) {
@@ -1325,7 +1348,7 @@ public class HiBANetwork implements SdnNetwork {
                                                     LOCAL_IP,
                                                     HiBAInitial.nodeName,
                                                     connectionTime,
-                                                    usingPort));
+                                                    usingPortSnapshot()));
                                     String brokerDeviceName = response.getUpperLayerDeviceName();
                                     String brokerIP = response.getUpperLayerAddress();
                                     String pubKey = response.getPubKey();
@@ -1352,7 +1375,7 @@ public class HiBANetwork implements SdnNetwork {
                                                     brokerDeviceName,
                                                     brokerIP,
                                                     port);
-                                            usingPort.add(String.valueOf(port));
+                                            addUsingPort(port);
                                         }
                                     }
                                     if (connectFuture.isSuccess() && response != null) {
@@ -1522,7 +1545,7 @@ public class HiBANetwork implements SdnNetwork {
                                     LOCAL_IP,
                                     HiBAInitial.nodeName,
                                     connectionTime,
-                                    usingPort));
+                                    usingPortSnapshot()));
                     if (!(reply instanceof createReverseChannelResponse response)) {
                         logger.atInfo().log("[CrossSite] Upper broker {} did not answer the reverse channel request", upper);
                         connectFuture.channel().close();
@@ -1543,7 +1566,7 @@ public class HiBANetwork implements SdnNetwork {
                                 response.getUpperLayerDeviceName(),
                                 upper,
                                 port);
-                        usingPort.add(String.valueOf(port));
+                        addUsingPort(port);
                     }
                     logger.atInfo().log(
                             "[CrossSite] Connected to upper broker {} (it reports address {})",

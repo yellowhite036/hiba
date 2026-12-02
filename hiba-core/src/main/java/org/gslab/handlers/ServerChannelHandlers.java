@@ -372,8 +372,15 @@ public class ServerChannelHandlers {
                 requestInfo.put("requestId", msg.getRequestId());
             }
 
+            // 請求節點收到 RegisteResponse 後才會另開連線送 WaitingRequestMessage：先記下，分派完成後等它
+            if (requestId != null) {
+                requestManager.expectWaiter(requestId);
+            }
             boolean isOffer = requestQueue.offer(requestInfo);
             if (!isOffer) {
+                if (requestId != null) {
+                    requestManager.unexpectWaiter(requestId);
+                }
                 log.atError()
                         .addKeyValue("requestId", requestId)
                         .addKeyValue("requestName", requestName)

@@ -790,6 +790,18 @@ public class HttpRequestHandler extends SimpleChannelInboundHandler<FullHttpRequ
      * <p>
      * Use this for all new code. Legacy sendSuccessResponseWithResult kept for compatibility.
      */
+    /** getFile 回報成功，卻沒有任何檔案送到時的錯誤；其他情況回傳 null */
+    static UnifiedError noFileTransferred(String serviceName, FileOperationResult r) {
+        if (!"getFile".equals(serviceName) || r == null || r.getSuccessCount() > 0) {
+            return null;
+        }
+        return new UnifiedError(
+                UnifiedError.ErrorCode.TRANSFER_FAILED,
+                r.getTotalFiles() == 0
+                        ? "No file was transferred (no node in reach has the file)"
+                        : "No file was transferred (" + r.getTotalFiles() + " file(s) failed, see data.files)");
+    }
+
     private void sendUnifiedResponse(
             ChannelHandlerContext ctx, Map<String, Object> requestMap, Map<String, Object> result) {
         String requestName = (String) requestMap.get("requestName");
@@ -817,10 +829,22 @@ public class HttpRequestHandler extends SimpleChannelInboundHandler<FullHttpRequ
                 FileOperationResult fileResult = ResponseAdapter.transformToFileOperation(result);
                 Long executionTime = ResponseAdapter.extractExecutionTime(result);
 
-                UnifiedResponse<?> unifiedResponse = UnifiedResponse.success(requestName, requestId, serviceName)
-                        .data(fileResult.toMap())
-                        .executionTimeMs(executionTime)
-                        .build();
+                // getFile 流程跑完、但一個檔案都沒送到（例如在根 broker 本機送、它自己沒有這個檔案）：不能回成功
+                UnifiedError noFile = noFileTransferred(serviceName, fileResult);
+                UnifiedResponse<?> unifiedResponse = noFile == null
+                        ? UnifiedResponse.success(requestName, requestId, serviceName)
+                                .data(fileResult.toMap())
+                                .executionTimeMs(executionTime)
+                                .build()
+                        : UnifiedResponse.error(requestName, requestId, serviceName, noFile)
+                                .data(fileResult.toMap())
+                                .executionTimeMs(executionTime)
+                                .build();
+                if (noFile != null) {
+                    logger.atWarn()
+                            .addKeyValue("requestId", requestId)
+                            .log("getFile finished but no file was transferred; reporting failure");
+                }
 
                 response = new JSONObject(unifiedResponse.toMap());
             } else {
