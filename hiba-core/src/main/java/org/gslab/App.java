@@ -112,6 +112,9 @@ public class App {
         // 設備錢包聲明：定期用 TPM 簽章送給 accounting server，管理員可在 Pi 上一次綁定所有節點的錢包
         org.gslab.status.WalletAttestation.startReporting();
 
+        // 區塊鏈狀態頁（/besu）：定期把本機 Besu 的高度、peers、Validator 位址送給 accounting server
+        org.gslab.status.BesuStatus.startReporting();
+
         // Start network and thread last to avoid race conditions
         network.start();
         distributeThread.start();

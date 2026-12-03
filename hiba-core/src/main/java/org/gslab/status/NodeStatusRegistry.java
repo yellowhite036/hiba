@@ -150,6 +150,7 @@ public final class NodeStatusRegistry {
             scheduler.execute(this::refreshChain);
         }
         ChainActivity.get().start(); // 區塊鏈動作紀錄（/chain）
+        BesuStatus.startChainView(); // 區塊鏈狀態（/besu）：Validator、出塊者、區塊間隔
     }
 
     public boolean isEnabled() {

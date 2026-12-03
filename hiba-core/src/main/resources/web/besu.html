@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HiBA 區塊鏈狀態</title>
+<style>
+  /* 和 /nodes、/chain 相同的設計 token */
+  :root {
+    --bg: #F8FAFC; --surface: #FFFFFF; --surface-2: #F1F5F9; --text: #0F172A; --muted: #475569;
+    --border: #E2E8F0; --border-strong: #CBD5E1;
+    --primary: #2563EB; --primary-soft: #DBEAFE; --on-primary: #FFFFFF;
+    --ok: #15803D; --ok-soft: #DCFCE7; --bad: #B91C1C; --bad-soft: #FEE2E2;
+    --warn: #A16207; --warn-soft: #FEF9C3; --neutral-soft: #E2E8F0;
+    --radius: 10px; --radius-sm: 6px;
+    --font: system-ui, -apple-system, "Segoe UI", "Noto Sans TC", "Microsoft JhengHei", "PingFang TC", sans-serif;
+    --mono: ui-monospace, "SFMono-Regular", "Cascadia Mono", Consolas, monospace;
+    --shadow: 0 1px 2px rgb(15 23 42 / 6%), 0 1px 3px rgb(15 23 42 / 8%);
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0B1120; --surface: #111827; --surface-2: #1A2232; --text: #E5E7EB; --muted: #9CA3AF;
+      --border: #1F2937; --border-strong: #334155;
+      --primary: #60A5FA; --primary-soft: #172554; --on-primary: #0B1120;
+      --ok: #4ADE80; --ok-soft: #052E16; --bad: #F87171; --bad-soft: #3B0D0D;
+      --warn: #FACC15; --warn-soft: #3A2E05; --neutral-soft: #1F2937;
+      --shadow: 0 1px 2px rgb(0 0 0 / 40%);
+      color-scheme: dark;
+    }
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.55 var(--font); }
+  main { max-width: 1280px; margin: 0 auto; padding: 24px 16px 40px; display: grid; gap: 20px; }
+  h1 { font-size: 22px; line-height: 1.3; margin: 0; }
+  h2 { font-size: 17px; margin: 0; }
+  .muted { color: var(--muted); }
+  .small { font-size: 14px; }
+  .mono { font-family: var(--mono); font-size: 13px; overflow-wrap: anywhere; }
+  :focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+
+  header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+  nav.pages { display: flex; flex-wrap: wrap; gap: 8px; }
+  .btn { display: inline-flex; align-items: center; gap: 6px; min-height: 40px; padding: 0 12px; border-radius: var(--radius-sm);
+         border: 1px solid var(--border-strong); background: var(--surface); color: var(--text); font: inherit; font-size: 15px;
+         text-decoration: none; cursor: pointer; }
+  .btn:hover { background: var(--surface-2); }
+  .btn[aria-current="page"] { background: var(--primary); border-color: var(--primary); color: var(--on-primary); font-weight: 600; }
+
+  .banner { border-radius: var(--radius); padding: 12px 16px; }
+  .banner.err { background: var(--bad-soft); color: var(--bad); }
+  .banner.warn { background: var(--warn-soft); color: var(--warn); }
+
+  .tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+  @media (max-width: 900px) { .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 480px) { .tiles { grid-template-columns: minmax(0, 1fr); } }
+  .tile { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px 16px; box-shadow: var(--shadow); min-width: 0; display: grid; gap: 2px; align-content: start; }
+  .tile .n { font-size: 28px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.2; }
+  .tile .l { color: var(--muted); font-size: 14px; }
+  .tile .sub { font-size: 14px; }
+  .tile.warn .n { color: var(--warn); }
+  .tile.bad .n { color: var(--bad); }
+  .tile.ok .n { color: var(--ok); }
+
+  .panel { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); min-width: 0; }
+  .panel-h { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 16px; border-bottom: 1px solid var(--border); }
+  .panel-b { padding: 6px 16px 14px; }
+  .tbl-wrap { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; font-size: 14px; }
+  th, td { padding: 8px 14px 8px 0; text-align: left; vertical-align: top; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  th { color: var(--muted); font-weight: 600; font-size: 13px; border-bottom: 1px solid var(--border); }
+  tbody tr + tr td { border-top: 1px solid var(--border); }
+  td.num, th.num { text-align: right; }
+  .sub2 { display: block; font-size: 12px; color: var(--muted); }
+
+  .badge { display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap; }
+  .b-ok { color: var(--ok); background: var(--ok-soft); }
+  .b-bad { color: var(--bad); background: var(--bad-soft); }
+  .b-warn { color: var(--warn); background: var(--warn-soft); }
+  .b-plain { color: var(--muted); background: var(--neutral-soft); }
+
+  .share { display: flex; height: 10px; border-radius: 999px; overflow: hidden; background: var(--neutral-soft); min-width: 80px; }
+  .share i { display: block; background: var(--primary); }
+  .more { margin-top: 12px; }
+
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div>
+      <h1>HiBA 區塊鏈狀態</h1>
+      <div class="muted small" id="updated">載入中…</div>
+    </div>
+    <nav class="pages" aria-label="頁面">
+      <a class="btn" href="/nodes">節點拓撲</a>
+      <a class="btn" href="/chain">區塊鏈紀錄</a>
+      <a class="btn" href="/besu" aria-current="page">區塊鏈狀態</a>
+    </nav>
+  </header>
+
+  <div id="banner" class="banner" role="status" aria-live="polite" hidden></div>
+
+  <section class="tiles" aria-label="摘要">
+    <div class="tile" id="t-head-tile"><div class="n" id="t-head">–</div><div class="l">最新區塊</div><div class="sub" id="t-head-sub"></div></div>
+    <div class="tile" id="t-val-tile"><div class="n" id="t-val">–</div><div class="l">正常的 Validator</div><div class="sub muted" id="t-val-sub"></div></div>
+    <div class="tile" id="t-seal-tile"><div class="n" id="t-seal">–</div><div class="l">最新區塊的 Validator 簽章</div><div class="sub muted" id="t-seal-sub"></div></div>
+    <div class="tile"><div class="n" id="t-empty">–</div><div class="l">空區塊間隔</div><div class="sub muted" id="t-empty-sub"></div></div>
+  </section>
+
+  <section class="panel" aria-labelledby="val-title">
+    <div class="panel-h"><h2 id="val-title">Validator（出塊節點）</h2><span class="muted small" id="val-note">名單取自最新區塊的 extraData</span></div>
+    <div class="panel-b tbl-wrap"><table>
+      <thead><tr><th>節點</th><th>狀態</th><th class="num">本機高度</th><th class="num">peers</th><th>最近區塊中的出塊比例</th><th>最近一次出塊</th><th>Validator 位址</th></tr></thead>
+      <tbody id="validators"></tbody>
+    </table></div>
+  </section>
+
+  <section class="panel" aria-labelledby="node-title">
+    <div class="panel-h"><h2 id="node-title">各台 Besu</h2><span class="muted small">每台節點每 30 秒回報本機 Besu</span></div>
+    <div class="panel-b tbl-wrap"><table>
+      <thead><tr><th>節點</th><th>角色</th><th>狀態</th><th class="num">高度</th><th class="num">peers</th><th>genesis</th><th>Besu 版本</th><th>回報</th><th>RPC</th></tr></thead>
+      <tbody id="nodes"></tbody>
+    </table></div>
+  </section>
+
+  <section class="panel" aria-labelledby="blk-title">
+    <div class="panel-h"><h2 id="blk-title">最近的區塊</h2><span class="muted small" id="blk-note"></span></div>
+    <div class="panel-b">
+      <div class="tbl-wrap"><table>
+        <thead><tr><th class="num">區塊</th><th>時間</th><th class="num">與上一塊間隔</th><th>出塊者</th><th class="num">交易</th><th class="num">簽章</th><th class="num">輪次</th></tr></thead>
+        <tbody id="blocks"></tbody>
+      </table></div>
+      <button class="btn more" type="button" id="more" hidden>顯示全部</button>
+    </div>
+  </section>
+
+  <footer>
+    <div id="foot-chain"></div>
+    <div>節點回報沒有簽章，只用來顯示；Validator 名單與出塊者取自鏈上區塊。輪次大於 0 表示該區塊高度曾有出塊者逾時、換人出塊。</div>
+  </footer>
+</main>
+
+<script>
+(() => {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const short = (a) => (a && a.length > 14 ? `${a.slice(0, 8)}…${a.slice(-4)}` : a || "");
+  const STATE = {
+    ok: ["正常", "b-ok"], stale: ["回報逾時", "b-warn"], none: ["沒有回報", "b-plain"], down: ["Besu 沒回應", "b-bad"],
+    syncing: ["同步中", "b-warn"], nopeers: ["沒有 peers", "b-bad"], behind: ["落後", "b-warn"],
+  };
+  const badge = (state) => { const [t, c] = STATE[state] || [state, "b-plain"]; return `<span class="badge ${c}">${esc(t)}</span>`; };
+  const ago = (sec) => {
+    if (sec == null || sec < 0) return "–";
+    if (sec < 60) return `${sec} 秒前`;
+    if (sec < 3600) return `${Math.floor(sec / 60)} 分 ${sec % 60} 秒前`;
+    if (sec < 86400) return `${Math.floor(sec / 3600)} 小時 ${Math.floor((sec % 3600) / 60)} 分前`;
+    return `${Math.floor(sec / 86400)} 天前`;
+  };
+  const dur = (sec) => (sec == null || sec < 0 ? "–" : sec < 120 ? `${sec} 秒` : sec < 7200 ? `${Math.round(sec / 60)} 分鐘` : `${(sec / 3600).toFixed(1)} 小時`);
+  const clock = (ts) => {
+    const d = new Date(ts * 1000);
+    const sameDay = d.toDateString() === new Date().toDateString();
+    return sameDay ? d.toLocaleTimeString("zh-TW", { hour12: false })
+                   : d.toLocaleString("zh-TW", { hour12: false, month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+  };
+  const version = (v) => { const p = String(v || "").split("/"); return p.length > 1 ? p[1] : v || ""; };
+
+  let data = null;
+  let loadedAt = 0;
+  let showAll = false;
+
+  function banner(text, kind) {
+    const b = $("banner");
+    if (!text) { b.hidden = true; return; }
+    b.hidden = false; b.className = `banner ${kind}`; b.textContent = text;
+  }
+
+  function sinceLatest() {
+    if (!data || !data.latest) return null;
+    return data.latest.secondsAgo + Math.floor((Date.now() - loadedAt) / 1000);
+  }
+
+  function tick() {
+    if (!data) return;
+    const s = sinceLatest();
+    if (s != null) {
+      const who = data.latest.minerName || short(data.latest.miner);
+      $("t-head-sub").textContent = `${ago(s)} · 出塊者 ${who}`;
+    }
+    $("updated").textContent = `資料時間 ${new Date(data.generatedAt).toLocaleTimeString("zh-TW", { hour12: false })}，每 ${data.scanIntervalSec} 秒更新`;
+  }
+
+  function render() {
+    const d = data;
+    const problems = [];
+    if (d.error) problems.push(`讀取區塊鏈失敗：${d.error}`);
+    if (d.stalled) problems.push(`已經 ${dur(sinceLatest())} 沒有新區塊（超過空區塊間隔 ${dur(d.emptyBlockPeriodSec)}），可能停止出塊：需要 ${d.quorum} 台 Validator 才能出塊。`);
+    if (problems.length) banner(problems.join(" "), d.error ? "err" : "warn");
+    else if (d.healthyValidators < d.quorum && d.validatorCount) banner(`只有 ${d.healthyValidators} 台 Validator 回報正常，少於出塊所需的 ${d.quorum} 台（沒有回報的節點不一定離線）。`, "warn");
+    else banner("");
+
+    // 摘要
+    const l = d.latest;
+    $("t-head").textContent = l ? `#${l.number}` : "–";
+    $("t-head-tile").className = `tile${d.stalled ? " warn" : ""}`;
+    $("t-val").textContent = d.validatorCount ? `${d.healthyValidators}/${d.validatorCount}` : "–";
+    $("t-val-tile").className = `tile${d.validatorCount && d.healthyValidators < d.quorum ? " warn" : ""}`;
+    $("t-val-sub").textContent = d.validatorCount ? `需要 ${d.quorum} 台才能出塊（QBFT 2/3）` : "";
+    if (l && l.seals >= 0) {
+      $("t-seal").textContent = `${l.seals}/${d.validatorCount || "?"}`;
+      $("t-seal-tile").className = `tile${l.seals < d.quorum ? " warn" : ""}`;
+      $("t-seal-sub").textContent = l.round > 0 ? `第 ${l.round} 輪才出塊（之前的出塊者逾時）` : "第 0 輪出塊（沒有逾時）";
+    } else {
+      $("t-seal").textContent = "–"; $("t-seal-sub").textContent = "";
+    }
+    $("t-empty").textContent = dur(d.emptyBlockPeriodSec);
+    const w = d.window || {};
+    $("t-empty-sub").textContent = w.medianEmptyGapSec >= 0
+      ? `最近 ${w.blocks} 塊的空區塊間隔中位數 ${dur(w.medianEmptyGapSec)}`
+      : "有交易時每 2 秒出塊";
+    tick();
+
+    // Validator
+    const maxProposed = Math.max(1, ...d.validators.map((v) => v.proposed));
+    $("validators").innerHTML = d.validators.length ? d.validators.map((v) => {
+      const pct = w.blocks ? Math.round((v.proposed / w.blocks) * 100) : 0;
+      const last = v.lastProposedNumber != null
+        ? `#${v.lastProposedNumber}<span class="sub2">${esc(ago(Math.floor(Date.now() / 1000) - v.lastProposedAt))}</span>`
+        : `<span class="muted">最近 ${w.blocks || 0} 塊中沒有</span>`;
+      return `<tr>
+        <td><strong>${esc(v.name || "（未對應到節點）")}</strong>${v.ip ? `<span class="sub2">${esc(v.ip)}</span>` : ""}</td>
+        <td>${badge(v.state)}</td>
+        <td class="num">${v.blockNumber != null && v.blockNumber >= 0 ? v.blockNumber : "–"}</td>
+        <td class="num">${v.peers != null && v.peers >= 0 ? v.peers : "–"}</td>
+        <td><div class="share" title="${v.proposed} 塊（${pct}%）" aria-label="${v.proposed} 塊，${pct}%"><i style="width:${(v.proposed / maxProposed) * 100}%"></i></div>
+            <span class="sub2">${v.proposed} 塊 · ${pct}%</span></td>
+        <td>${last}</td>
+        <td class="mono" title="${esc(v.address)}">${esc(short(v.address))}</td>
+      </tr>`;
+    }).join("") : `<tr><td colspan="7" class="empty">還沒有讀到 Validator 名單</td></tr>`;
+
+    // 各台 Besu
+    $("nodes").innerHTML = d.nodes.length ? d.nodes.map((n) => {
+      const role = !n.local ? `<span class="badge b-plain" title="rpcURL 不是本機，這一列是別台的 Besu">讀別台</span>`
+                 : n.validator ? `<span class="badge b-ok">Validator</span>` : `<span class="badge b-plain">只同步</span>`;
+      const gen = n.sameGenesis == null ? `<span class="muted">–</span>`
+                : n.sameGenesis ? `<span class="badge b-ok">相同</span>` : `<span class="badge b-bad" title="${esc(n.genesisHash)}">不同鏈</span>`;
+      const behind = l && n.blockNumber >= 0 && l.number - n.blockNumber > 0 ? `<span class="sub2">落後 ${l.number - n.blockNumber} 塊</span>` : "";
+      const sync = n.syncing ? `<span class="sub2">同步 ${n.syncCurrent}/${n.syncHighest}</span>` : "";
+      const err = !n.ok && n.error ? `<span class="sub2" title="${esc(n.error)}">${esc(n.error.slice(0, 60))}</span>` : "";
+      return `<tr>
+        <td><strong>${esc(n.name)}</strong><span class="sub2">${esc(n.ip)}</span></td>
+        <td>${role}</td>
+        <td>${badge(n.state)}${err}</td>
+        <td class="num">${n.blockNumber >= 0 ? n.blockNumber : "–"}${behind}${sync}</td>
+        <td class="num">${n.peers >= 0 ? n.peers : "–"}</td>
+        <td>${gen}</td>
+        <td>${esc(version(n.clientVersion)) || "–"}</td>
+        <td>${esc(ago(n.reportAgeSec))}</td>
+        <td class="mono">${esc(n.rpcUrl)}</td>
+      </tr>`;
+    }).join("") : `<tr><td colspan="9" class="empty">還沒有節點回報（節點換版後約 30 秒內會出現）</td></tr>`;
+
+    // 最近區塊
+    const blocks = showAll ? d.blocks : d.blocks.slice(0, 15);
+    $("blk-note").textContent = w.blocks ? `#${w.from}–#${w.to}，共 ${w.txTotal} 筆交易` : "";
+    $("blocks").innerHTML = blocks.length ? blocks.map((b) => `<tr>
+        <td class="num">#${b.number}</td>
+        <td>${esc(clock(b.timestamp))}</td>
+        <td class="num">${b.gap != null ? esc(dur(b.gap)) : "–"}</td>
+        <td>${esc(b.minerName || "")}<span class="sub2 mono">${esc(short(b.miner))}</span></td>
+        <td class="num">${b.txs}</td>
+        <td class="num">${b.seals >= 0 ? b.seals : "–"}</td>
+        <td class="num">${b.round > 0 ? `<span class="badge b-warn">${b.round}</span>` : b.round >= 0 ? 0 : "–"}</td>
+      </tr>`).join("") : `<tr><td colspan="7" class="empty">還沒有區塊資料</td></tr>`;
+    $("more").hidden = d.blocks.length <= 15;
+    $("more").textContent = showAll ? "只顯示最近 15 塊" : `顯示全部 ${d.blocks.length} 塊`;
+
+    $("foot-chain").textContent = `chainId ${d.chainId} · genesis ${short(d.genesisHash)} · 讀取 ${d.rpcUrl}`;
+  }
+
+  async function load() {
+    try {
+      const res = await fetch("/api/besu", { cache: "no-store" });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      data = await res.json();
+      loadedAt = Date.now();
+      render();
+    } catch (e) {
+      banner(`無法取得區塊鏈狀態：${e.message}`, "err");
+    }
+  }
+
+  $("more").addEventListener("click", () => { showAll = !showAll; if (data) render(); });
+  load();
+  setInterval(load, 10000);
+  setInterval(tick, 1000);
+})();
+</script>
+</body>
+</html>

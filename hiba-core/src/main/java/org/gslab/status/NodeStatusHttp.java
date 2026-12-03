@@ -50,6 +50,8 @@ import org.slf4j.LoggerFactory;
  * <p>每台都有：GET /chain 區塊鏈動作紀錄網頁；GET /api/chain 由 accounting server 回答（{@link ChainActivity}），
  * 一般節點轉送過去。GET /api/wallets 列出各節點 TPM 簽過的設備錢包聲明（{@link WalletAttestation}），
  * POST /api/wallets 由節點送聲明給 accounting server。</p>
+ * <p>每台都有：GET /besu 區塊鏈狀態網頁（Validator、各 Besu 節點高度與 peers、出塊者）；GET /api/besu 由 accounting server
+ * 回答（{@link BesuStatus}），一般節點轉送過去；POST /api/besu 由節點送本機 Besu 的狀態給 accounting server。</p>
  * <p>一般節點上：同樣提供 GET / 、GET /nodes 網頁，GET /api/nodes 與 DELETE /api/nodes/{name}
  * 轉送給 env.json 設定的 accounting server，所以從任何一台節點都能看狀態頁。</p>
  */
@@ -58,6 +60,7 @@ public final class NodeStatusHttp {
     private static final Logger logger = LoggerFactory.getLogger(NodeStatusHttp.class);
     private static final String PAGE_RESOURCE = "/web/nodes.html";
     private static final String CHAIN_PAGE_RESOURCE = "/web/chain.html";
+    private static final String BESU_PAGE_RESOURCE = "/web/besu.html";
     private static final String NODE_PATH_PREFIX = "/api/nodes/";
     private static final String DIST_JAR_PATH = "/dist/" + DistJar.FILE_NAME;
     private static final String DIST_MD5_PATH = DIST_JAR_PATH + ".md5";
@@ -91,6 +94,15 @@ public final class NodeStatusHttp {
             } else {
                 proxyToAcct(ctx, "GET", path, false);
             }
+            return true;
+        }
+        if (HttpMethod.GET.equals(request.method()) && ("/besu".equals(path) || "/besu/".equals(path))) {
+            // 區塊鏈狀態網頁（Validator、各 Besu 節點、出塊者）：每台都提供，資料由 accounting server 回答或轉送過去
+            sendHtml(ctx, BESU_PAGE_RESOURCE);
+            return true;
+        }
+        if ("/api/besu".equals(path)) {
+            besu(ctx, request, registry);
             return true;
         }
         if ("/api/wallets".equals(path)) {
@@ -289,6 +301,42 @@ public final class NodeStatusHttp {
         try {
             JSONObject body = new JSONObject(request.content().toString(StandardCharsets.UTF_8));
             err = WalletAttestation.accept(body, remoteIp(ctx), registry.chainService());
+        } catch (JSONException e) {
+            err = "內容不是 JSON";
+        }
+        if (err == null) {
+            send(ctx, HttpResponseStatus.OK, "application/json; charset=UTF-8",
+                    new JSONObject().put("ok", true).toString().getBytes(StandardCharsets.UTF_8));
+        } else {
+            sendError(ctx, HttpResponseStatus.BAD_REQUEST, err);
+        }
+    }
+
+    /**
+     * 區塊鏈狀態（見 {@link BesuStatus}）。
+     * POST：節點送來本機 Besu 的狀態（只用來顯示）；GET：accounting server 回答，一般節點轉送過去。
+     */
+    private static void besu(ChannelHandlerContext ctx, FullHttpRequest request, NodeStatusRegistry registry) {
+        if (HttpMethod.GET.equals(request.method())) {
+            if (registry.isEnabled()) {
+                send(ctx, HttpResponseStatus.OK, "application/json; charset=UTF-8",
+                        BesuStatus.toJson().toString().getBytes(StandardCharsets.UTF_8));
+            } else {
+                proxyToAcct(ctx, "GET", "/api/besu", false);
+            }
+            return;
+        }
+        if (!HttpMethod.POST.equals(request.method())) {
+            sendError(ctx, HttpResponseStatus.METHOD_NOT_ALLOWED, "只接受 GET 或 POST");
+            return;
+        }
+        if (!registry.isEnabled()) {
+            sendError(ctx, HttpResponseStatus.MISDIRECTED_REQUEST, "這台不是 accounting server");
+            return;
+        }
+        String err;
+        try {
+            err = BesuStatus.accept(new JSONObject(request.content().toString(StandardCharsets.UTF_8)), remoteIp(ctx));
         } catch (JSONException e) {
             err = "內容不是 JSON";
         }

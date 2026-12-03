@@ -73,11 +73,12 @@
   .banner:empty { display: none; }
 
   /* ===== Summary ===== */
-  .stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--s3); margin: var(--s4) 0; }
+  .stats { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: var(--s3); margin: var(--s4) 0; }
   .stat { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: var(--s3) var(--s4); box-shadow: var(--shadow); }
   .stat .n { font-size: 28px; font-weight: 650; font-variant-numeric: tabular-nums; line-height: 1.2; }
   .stat .l { display: flex; align-items: center; gap: var(--s1); color: var(--muted); font-size: 14px; }
-  .stat.ok .n { color: var(--ok); } .stat.bad .n { color: var(--bad); }
+  .stat.ok .n { color: var(--ok); } .stat.bad .n { color: var(--bad); } .stat.warn .n { color: var(--warn); }
+  .stat a { color: inherit; }
   @media (max-width: 640px) { .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 
   /* ===== Toolbar ===== */
@@ -158,6 +159,14 @@
   .kind.root { background: var(--text); color: var(--surface); }
   .name { font-weight: 650; font-size: 15px; line-height: 1.3; min-width: 0; overflow-wrap: anywhere; }
   .node .mono { color: var(--muted); font-size: 12px; }
+  /* 區塊鏈（Besu）：卡片上一行、實體網路列上的小標記 */
+  .node-bc { display: flex; align-items: center; gap: 4px; font-size: 12px; color: var(--muted); min-width: 0; white-space: nowrap; overflow: hidden; }
+  .node-bc svg.i { width: 13px; height: 13px; flex: none; }
+  .node-bc .bcd, .bmark .bcd { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+  .bcd.s-ok { background: var(--ok); } .bcd.s-warn { background: var(--warn); } .bcd.s-bad { background: var(--bad); } .bcd.s-none { background: var(--border-strong); }
+  .node-bc strong { color: var(--text); font-weight: 600; }
+  .bmark { display: inline-flex; align-items: center; gap: 3px; flex: none; padding: 0 5px; border-radius: 5px; font-size: 11px; font-weight: 700;
+           color: var(--primary); background: var(--primary-soft); }
   .node-f { display: flex; flex-wrap: wrap; align-items: center; gap: 4px var(--s2); margin-top: 2px; font-size: 13px; color: var(--muted); }
   .hl { background: var(--warn-soft); color: inherit; border-radius: 3px; }
 
@@ -276,6 +285,7 @@
   <symbol id="i-collapse" viewBox="0 0 24 24"><path d="m7 20 5-5 5 5M7 4l5 5 5-5"/></symbol>
   <symbol id="i-target" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="3"/></symbol>
   <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></symbol>
+  <symbol id="i-blocks" viewBox="0 0 24 24"><rect width="7" height="7" x="14" y="3" rx="1"/><path d="M10 21V8a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-5a1 1 0 0 0-1-1H3"/></symbol>
   <symbol id="i-key" viewBox="0 0 24 24"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6M15.5 7.5l3 3L22 7l-3-3"/></symbol>
 </svg>
 
@@ -287,6 +297,7 @@
     </div>
     <div class="live" id="live">
       <a class="btn" href="/chain" title="TPM 設備註冊與檔案上鏈的動作紀錄">區塊鏈紀錄</a>
+      <a class="btn" href="/besu" title="Validator、各台 Besu 的高度與 peers、出塊者">區塊鏈狀態</a>
       <span class="pulse" aria-hidden="true"></span>
       <button class="btn" id="pause" type="button" aria-pressed="false">
         <svg class="i" aria-hidden="true"><use href="#i-pause"/></svg><span>暫停更新</span>
@@ -301,6 +312,7 @@
     <div class="stat ok"><div class="n" id="c-online">–</div><div class="l"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg>在線</div></div>
     <div class="stat bad"><div class="n" id="c-offline">–</div><div class="l"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg>離線</div></div>
     <div class="stat"><div class="n" id="c-never">–</div><div class="l">鏈上已註冊、未上線</div></div>
+    <div class="stat" id="c-val-tile"><div class="n" id="c-val">–</div><div class="l"><svg class="i" aria-hidden="true"><use href="#i-blocks"/></svg><a href="/besu" id="c-val-l">正常的 Validator</a></div></div>
   </section>
 
   <div class="toolbar">
@@ -373,7 +385,7 @@
   const reduceMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 
   const state = {
-    data: null, filter: "all", q: "", selected: null, focused: null, paused: false, error: null,
+    data: null, besu: null, filter: "all", q: "", selected: null, focused: null, paused: false, error: null,
     collapsed: new Set(store.get("hiba.tree.collapsed", [])), centered: false,
     view: store.get("hiba.tree.view", "logical") === "physical" ? "physical" : "logical",
   };
@@ -497,6 +509,78 @@
   const resLabel = (k) => ({ computility: "CPU 分數", fileNameCount: "檔案數" }[k] || k);
   const resValue = (k, v) => (k === "computility" && !isNaN(parseFloat(v)) ? parseFloat(v).toFixed(2) : v);
 
+  // ---------- 區塊鏈（Besu，來自 /api/besu） ----------
+  // 每台節點每 30 秒回報本機 Besu；Validator 名單與出塊者取自鏈上區塊。沒有回報＝節點還沒換版或沒有 Besu。
+  const BC_STATE = {
+    ok: ["正常", "s-ok", "b-ok"], stale: ["回報逾時", "s-warn", "b-warn"], syncing: ["同步中", "s-warn", "b-warn"],
+    behind: ["落後", "s-warn", "b-warn"], down: ["Besu 沒回應", "s-bad", "b-bad"], nopeers: ["沒有 peers", "s-bad", "b-bad"],
+    none: ["沒有回報", "s-none", "b-plain"],
+  };
+  const shortAddr = (a) => (a && a.length > 14 ? `${a.slice(0, 8)}…${a.slice(-4)}` : a || "");
+  const besuOf = (name) => {
+    const b = state.besu;
+    if (!b || !name) return null;
+    const r = (b.nodes || []).find((x) => x.name === name);
+    if (!r) return null;
+    const v = r.local && r.validator ? (b.validators || []).find((x) => x.address === r.address) : null;
+    const proposer = !!(r.local && r.address && b.latest && b.latest.miner === r.address);
+    const peersOf = (b.links || []).filter((e) => e.a === name || e.b === name).map((e) => (e.a === name ? e.b : e.a));
+    return { r, v, proposer, peersOf, b };
+  };
+  const bcRole = (x) => (!x.r.local ? "讀別台的 Besu" : x.r.validator ? "Validator" : "只同步");
+  // 卡片上的一行：⛓ Validator #50 · 5 peers
+  const besuLine = (name) => {
+    const x = besuOf(name);
+    if (!x) return "";
+    const st = BC_STATE[x.r.state] || BC_STATE.none;
+    const h = x.r.blockNumber >= 0 ? ` #${x.r.blockNumber}` : "";
+    return `<div class="node-bc" title="${esc(`區塊鏈：${bcRole(x)}，${st[0]}${h ? `，高度${h}` : ""}${x.r.peers >= 0 ? `，${x.r.peers} 個 peer` : ""}${x.proposer ? "，最新區塊的出塊者" : ""}`)}">
+        <span class="bcd ${st[1]}" aria-hidden="true"></span><strong>${esc(bcRole(x))}</strong><span>${esc(h)}${x.r.peers >= 0 ? ` · ${x.r.peers} peers` : ""}</span></div>`;
+  };
+  // 實體網路檢視每列：Validator 才標
+  const besuMark = (name) => {
+    const x = besuOf(name);
+    if (!x || !x.r.validator) return "";
+    const st = BC_STATE[x.r.state] || BC_STATE.none;
+    return `<span class="bmark" title="${esc(`區塊鏈 Validator，${st[0]}`)}"><span class="bcd ${st[1]}" aria-hidden="true"></span>V</span>`;
+  };
+  // 詳細面板的區塊鏈列（節點與 accounting server 共用）
+  const besuRows = (name) => {
+    if (!state.besu) return `<dt>區塊鏈</dt><dd class="muted small">讀不到 /api/besu（accounting server 還沒換版？）</dd>`;
+    const x = besuOf(name);
+    if (!x) return `<dt>區塊鏈</dt><dd><span class="badge b-plain">${icon("help")}沒有回報</span><div class="muted small">這台還沒換到新版，或 env.json 沒有設定 Blockchain.rpcURL</div></dd>`;
+    const r = x.r, b = x.b;
+    const st = BC_STATE[r.state] || BC_STATE.none;
+    const latest = b.latest ? b.latest.number : null;
+    const behind = latest != null && r.blockNumber >= 0 && latest > r.blockNumber ? `，落後 ${latest - r.blockNumber} 塊` : "";
+    const w = b.window || {};
+    const prop = x.v
+      ? `${x.v.proposed} 塊（最近 ${w.blocks || 0} 塊的 ${w.blocks ? Math.round((x.v.proposed / w.blocks) * 100) : 0}%）` +
+        (x.v.lastProposedNumber != null ? `<div class="muted small">最近一次 #${x.v.lastProposedNumber}，${ago(x.v.lastProposedAt * 1000, Date.now())}${x.proposer ? "（最新區塊）" : ""}</div>` : "")
+      : "";
+    return `
+        <dt>區塊鏈</dt><dd><span class="badge ${r.validator ? "b-ok" : "b-plain"}">${icon("blocks")}${esc(bcRole(x))}</span>
+          <span class="badge ${st[2]}">${esc(st[0])}</span>${!r.ok && r.error ? `<div class="muted small">${esc(r.error)}</div>` : ""}
+          ${!r.local ? `<div class="muted small">rpcURL 不是本機，顯示的是別台的 Besu</div>` : ""}</dd>
+        <dt>區塊高度</dt><dd>${r.blockNumber >= 0 ? `#${r.blockNumber}` : "–"}<span class="muted small">${latest != null ? `（鏈上最新 #${latest}${esc(behind)}）` : ""}</span>
+          ${r.syncing ? `<div class="muted small">同步中 ${r.syncCurrent}/${r.syncHighest}</div>` : ""}</dd>
+        <dt>P2P 連線</dt><dd>${r.peers >= 0 ? `${r.peers} 個 peer` : "–"}${x.peersOf.length ? `<div class="small">${x.peersOf.map((p) => esc(p)).join("、")}</div>` : ""}</dd>
+        ${x.v ? `<dt>出塊</dt><dd>${prop}</dd>` : ""}
+        <dt>${r.validator ? "Validator 位址" : "節點金鑰位址"}</dt><dd class="mono">${esc(r.address || "–")}</dd>
+        <dt>Besu</dt><dd>${esc((String(r.clientVersion || "").split("/")[1]) || "–")}${r.sameGenesis === false ? ` <span class="badge b-bad">不同鏈（genesis 不同）</span>` : ""}
+          <div class="muted small">${esc(r.rpcUrl || "")}，${esc(ago(Date.now() - r.reportAgeSec * 1000, Date.now()))}回報</div></dd>`;
+  };
+  // accounting server 詳細面板：整條鏈的摘要
+  const chainSummaryRows = () => {
+    const b = state.besu;
+    if (!b || !b.latest) return "";
+    const since = b.latest.secondsAgo;
+    const who = b.latest.minerName || shortAddr(b.latest.miner);
+    return `
+        <dt>最新區塊</dt><dd>#${b.latest.number}<div class="muted small">${esc(since < 60 ? `${since} 秒前` : `${Math.floor(since / 60)} 分鐘前`)}，出塊者 ${esc(who)}</div></dd>
+        <dt>Validator</dt><dd>${b.healthyValidators}/${b.validatorCount} 正常<div class="muted small">需要 ${b.quorum} 台才能出塊；<a href="/besu">查看區塊鏈狀態</a></div></dd>`;
+  };
+
   // ---------- tree model ----------
   function buildTree(d) {
     const byName = new Map(d.nodes.map((n) => [n.name, n]));
@@ -616,7 +700,7 @@
         label = `Accounting server，${sub.online}/${sub.total} 在線`;
         card = `<div class="node root is-online">
             <div class="node-h"><span class="kind root">${icon("server")}</span><span class="name">Accounting server</span></div>${acctActingLine(d)}
-            <span class="mono">${esc(acctHost(d))}</span>${acctVersionLine(d)}
+            <span class="mono">${esc(acctHost(d))}</span>${acctVersionLine(d)}${besuLine(acctSelf(d) && d.accountingServer.name)}
             <div class="node-f">${acctBadges(d)}<span>${sub.online}/${sub.total} 在線</span></div>
           </div>`;
       } else {
@@ -631,6 +715,7 @@
             <div class="node-h"><span class="kind ${broker ? "broker" : ""}">${icon(broker ? "network" : "cpu")}</span>
               <span class="name">${highlight(n.name)}</span></div>
             <div class="node-ip"><span class="mono">${highlight(n.ip || "–")}</span>${member != null ? groupTag(member, false) : ""}${own != null ? groupTag(own, true) : ""}</div>
+            ${besuLine(n.name)}
             <div class="node-f">${statusBadge(n)}${cardChainBadge(n.chain)}${isOutdated(n) ? `<span class="badge b-warn" title="jar 與 accounting server 提供的版本不同">${icon("alert")}舊版</span>` : ""}<span>${broker ? `${sub.online}/${sub.total} 在線` : (online ? "" : ago(n.lastSeen, now))}</span></div>
           </div>`;
       }
@@ -733,7 +818,7 @@
           <span class="dot" aria-hidden="true"></span>
           <span class="kind ${n.role === "broker" ? "broker" : ""}" style="width:22px;height:22px">${icon(n.role === "broker" ? "network" : "cpu")}</span>
           <span class="pn-text"><span class="pn-name">${highlight(n.name)}</span><span class="mono">${highlight(ip)}</span></span>
-          ${walletMark(n.chain)}${mem != null ? groupTag(mem, false) : ""}${own != null ? groupTag(own, true) : ""}</button></div>`;
+          ${besuMark(n.name)}${walletMark(n.chain)}${mem != null ? groupTag(mem, false) : ""}${own != null ? groupTag(own, true) : ""}</button></div>`;
     };
 
     const item = (k, level, parentKey) => {
@@ -744,7 +829,7 @@
             aria-label="${esc(`Accounting server，${pm.nets.size} 個網段`)}" ${kids.length ? 'aria-expanded="true"' : ""} tabindex="-1">
             <div class="node root is-online">
               <div class="node-h"><span class="kind root">${icon("server")}</span><span class="name">Accounting server</span></div>${acctActingLine(d)}
-              <span class="mono">${esc(acctHost(d))}</span>${acctVersionLine(d)}
+              <span class="mono">${esc(acctHost(d))}</span>${acctVersionLine(d)}${besuLine(acctSelf(d) && d.accountingServer.name)}
               <div class="node-f">${acctBadges(d)}<span>${pm.nets.size} 個網段・${online}/${d.nodes.length} 在線</span></div>
             </div>
             ${kids.length ? `<ul role="group">${kids.map((c) => item(c, 2, ROOT)).join("")}</ul>` : ""}</li>`;
@@ -848,7 +933,8 @@
              <dt>啟動時間</dt><dd>${d.accountingServer && d.accountingServer.startedAt ? `${esc(fmtTime(d.accountingServer.startedAt))}<div class="muted small">${ago(d.accountingServer.startedAt, d.generatedAt || Date.now())}</div>` : "–"}</dd>
              <dt>提供的 jar</dt><dd class="mono">${esc((d.dist && d.dist.md5) || "沒有（節點無法自動更新）")}</dd>
              ${acctSelf(d) ? `<dt>資源</dt><dd>${resChips(acctSelf(d).resources)}</dd>${chainRows(acctSelf(d).chain || {})}
-             <dt>EK</dt><dd class="mono">${esc(acctSelf(d).ek || "未回報（沒有 TPM 或讀取失敗）")}</dd>` : ""}</dl>`
+             <dt>EK</dt><dd class="mono">${esc(acctSelf(d).ek || "未回報（沒有 TPM 或讀取失敗）")}</dd>` : ""}
+             ${chainSummaryRows()}${acctSelf(d) && d.accountingServer.name ? besuRows(d.accountingServer.name) : ""}</dl>`
         : `<p class="detail-empty">點一個節點查看詳細資料。</p>`;
       return;
     }
@@ -867,6 +953,7 @@
         <dt>資源</dt><dd>${resChips(n.resources)}</dd>${chainRows(c)}
         <dt>版本</dt><dd>${versionBadge(n.version)}${n.version ? `<div class="muted small"><span class="mono">${esc(shortMd5(n.version.md5))}</span>，${n.version.running ? "HiBA 執行中" : "HiBA 未執行"}，${ago(n.version.checkedAt, now)}檢查</div>` : ""}</dd>
         <dt>EK</dt><dd class="mono">${esc(n.ek || "未回報（未啟用 TPM 簽章）")}</dd>
+        ${besuRows(n.name)}
       </dl>
       ${n.status === "online" ? "" : `<div class="detail-actions">
         <button class="btn danger" type="button" id="forget">${icon("trash")}從節點表移除</button>
@@ -907,6 +994,10 @@
     $("c-online").textContent = d.summary.online;
     $("c-offline").textContent = d.summary.offline;
     $("c-never").textContent = d.summary.registeredNeverSeen;
+    const b = state.besu;
+    $("c-val").textContent = b && b.validatorCount ? `${b.healthyValidators}/${b.validatorCount}` : "–";
+    $("c-val-tile").className = `stat${b && b.validatorCount ? (b.healthyValidators < b.quorum ? " warn" : " ok") : ""}`;
+    $("c-val-l").textContent = b && b.validatorCount ? `正常的 Validator（需 ${b.quorum}）` : "正常的 Validator";
     renderTree();
     renderDetail();
     renderNever();
@@ -943,9 +1034,12 @@
   // ---------- data ----------
   async function fetchOnce() {
     try {
+      // 區塊鏈狀態另外讀，失敗不影響節點表（accounting server 還沒換版時沒有 /api/besu）
+      const besu = fetch("/api/besu", { cache: "no-store" }).then((x) => (x.ok ? x.json() : null)).catch(() => null);
       const r = await fetch("/api/nodes", { cache: "no-store" });
       if (!r.ok) throw new Error(await errorText(r));
       state.data = await r.json();
+      state.besu = await besu;
       state.error = null;
       $("updated").textContent = `更新於 ${fmtTime(Date.now())}` +
         (state.data.viewedVia ? `・透過 ${state.data.viewedVia.name || state.data.viewedVia.ip || "這台節點"} 檢視（資料來自 accounting server ${acctHost(state.data)}）` : "");
