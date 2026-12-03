@@ -1033,7 +1033,17 @@ public class HiBANetwork implements SdnNetwork {
             File scoreFile = new File("./device/score.json");
             Map<String, Object> map = JsonFileUtil.ReadFile(scoreFile).toMap();
             logger.atInfo().addKeyValue("score", map.get("score")).log("CPU score from file: {}", map.get("score"));
-            score = Float.parseFloat((String) map.get("score"));
+            float cpuScore = Float.parseFloat((String) map.get("score"));
+            // env.json HiBANetwork.brokerPriority 優先於 CPU 分數（score.json 每次啟動都會重算、覆寫）
+            int priority = MulticastController.brokerPriority("./env.json");
+            score = MulticastController.electionScore(priority, cpuScore);
+            if (priority > 0) {
+                logger.atInfo().log(
+                        "Broker priority {} (env.json HiBANetwork.brokerPriority), CPU score {} -> election score {}",
+                        priority,
+                        cpuScore,
+                        score);
+            }
             localScore = score;
             // score = ThreadLocalRandom.current().nextLong(100);
         }
@@ -1537,13 +1547,8 @@ public class HiBANetwork implements SdnNetwork {
         }
 
         private String compareMap(Map<String, Float> map) {
-            Map.Entry<String, Float> maxEntry = null;
-            for (Map.Entry<String, Float> entry : map.entrySet()) {
-                if (maxEntry == null || entry.getValue().compareTo(maxEntry.getValue()) > 0) {
-                    maxEntry = entry;
-                }
-            }
-            return maxEntry.getKey();
+            // 分數高的優先，相同時名稱小的優先（和兩個 broker 比較時的規則相同）
+            return MulticastController.bestCandidate(map);
         }
 
         private long lastConfiguredUpperAttempt = 0;

@@ -65,6 +65,25 @@
 > 8545 開到公網等於讓任何人都能讀鏈上資料、送交易（合約仍有權限檢查）。正式使用前要做 C（TLS＋TPM 身分綁定）並限制來源 IP。
 > 根 broker 換人時 port forward 不會跟著換，這一版請讓根站點固定由同一台當 broker，或在 `upperBrokers` 列多個位址。
 
+**讓入口那台固定當根 broker：env.json `HiBANetwork.brokerPriority`**
+
+同網段選 broker 的規則（選舉、兩個 broker 比較、重啟回來時接手都一樣）：選舉分數高的優先，相同時節點名稱字母順序小的優先。
+選舉分數＝`brokerPriority`（0～100，預設 0）× 1,000,000 ＋ CPU 分數（`device/score.json`）。
+`score.json` 每次啟動依 CPU 重算（`devicePerformanceEvaluation=on`；目前節點沒有 numpy，算出來都是 0），手動改會被覆蓋，
+所以用 env.json（自動更新不會覆蓋）指定。把 port forward 指向的那台（或 `upperBrokers` 寫的那台）設成最高，例如只有它設 `"brokerPriority": 1`：
+
+- 啟動時 log `Broker priority 1 (env.json HiBANetwork.brokerPriority), CPU score 0.0 -> election score 1000000.0`。
+- 它重啟期間，同網段其他節點會暫時選出別台；它回來時聽到現任 broker 排名比自己低，會直接當 broker
+  （log `Broker X ranks below local …, local becomes the broker and it will step down.`），現任 broker 讓位、下層重新連到它。
+- 2026-12-03 起 173 設為 1（原檔 `~/HiBA/env.json.before-priority`），其他節點沒有設定（0）。
+
+實測（2026-12-03，jar `8500415f`）：
+- 換版時 141 先當上 broker；173 啟動後記錄 `Broker priority 1 … -> election score 1000000.0`，
+  3 秒後 `Broker NewNode-141 ranks below local …`，141 記錄 `it wins over local (score 0.0)` 讓位，141、205、11 回到 173 下面。
+- 重啟 173（以前要手動重啟 141 才恢復）：12:28:16 173 停止、141 暫時當 broker；12:28:27 173 啟動，12:28:31 接手，
+  12:28:37 前 141、205、11 都連回 173，共約 21 秒，不用人工處理。
+- 重啟 11：約 20 秒後 11 重新當 broker，12 在它下面。11、205 的 getFile 都成功；沒有 `Rejected`、`expected EK`。
+
 ## 3. 測試項目
 
 ### U3 單元測試 `CrossSiteTest`（9 項）

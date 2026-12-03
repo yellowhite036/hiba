@@ -1,6 +1,8 @@
 package org.gslab.mService.multicast;
 
 import java.net.NetworkInterface;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -13,6 +15,7 @@ import org.gslab.sdns.AcctRole;
 import org.gslab.sdns.CrossSite;
 import org.gslab.sdns.HiBAInitial;
 import org.gslab.sdns.HiBANetwork;
+import org.json.JSONObject;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -55,6 +58,10 @@ public class MulticastController implements Runnable {
     private static final Map<String, Float> scoreMap = new HashMap<>();
     private static final int BROKER_BEACON_TICKS = 10; // 主迴圈每圈約 0.5 秒 → 約每 5 秒發一次 broker 信標
     public static boolean interfaceState = true;
+    // init 時聽到的、排名比本機低的現任 broker（見 localOutranks）；最近 OUTRANKED_VALID_MS 內聽到才算
+    private static volatile String outrankedBroker = null;
+    private static volatile long outrankedBrokerAt = 0;
+    private static final long OUTRANKED_VALID_MS = 15_000;
     public static boolean restartReceiver = true;
 
     public static long startMulticastTime;
@@ -136,6 +143,23 @@ public class MulticastController implements Runnable {
                     for (int i = 0; i < HiBAInitial.initMCASTFrequency; i++) {
                         MulticastPublisher.sendMulticast(content);
                         delay(HiBAInitial.initMCASTTimeInterval);
+                    }
+                    String outranked = takeOutrankedBroker();
+                    if (HiBANetwork.brokerInformation.isEmpty() && outranked != null) {
+                        // 現任 broker 的排名比本機低（例如本機是重啟回來的原 broker）：本機直接當 broker，
+                        // 現任 broker 收到本機的信標後依同一套規則讓位（handleOtherBroker），結果和重新選舉相同
+                        loneInitRounds = 0;
+                        LOGGER.atInfo().log(
+                                "Broker {} ranks below local (score {}), local becomes the broker and it will step down.",
+                                outranked,
+                                HiBANetwork.localScore);
+                        brokerContent.putAll(brokerBeacon());
+                        for (int i = 0; i < HiBAInitial.isBrokerMCASTFrequency; i++) {
+                            MulticastPublisher.sendMulticast(brokerContent);
+                            delay(HiBAInitial.isBrokerMCASTTimeInterval);
+                        }
+                        setMode("isBroker");
+                        break;
                     }
                     if (!HiBANetwork.brokerInformation.isEmpty()) {
                         String ip = (String) HiBANetwork.brokerInformation.get("ip");
@@ -324,6 +348,92 @@ public class MulticastController implements Runnable {
                     HiBANetwork.localScore);
             HiBANetwork.requestStepDown(otherName, otherIP);
         }
+    }
+
+    /** brokerPriority 每一級相當於這麼多 CPU 分數：優先權一定比 CPU 分數重要 */
+    static final float PRIORITY_WEIGHT = 1_000_000f;
+    static final int MAX_PRIORITY = 100;
+
+    /**
+     * env.json {@code HiBANetwork.brokerPriority}（0～100，預設 0）。同網段裡要固定當 broker 的節點
+     * （例如 port forward 指向的入口）設得比其他節點高。節點的 env.json 不會被自動更新覆蓋；
+     * device/score.json 則是每次啟動依 CPU 重算（devicePerformanceEvaluation），不能用來指定。
+     */
+    public static int brokerPriority(String envJsonPath) {
+        try {
+            JSONObject net = new JSONObject(Files.readString(Path.of(envJsonPath))).optJSONObject("HiBANetwork");
+            int p = net == null ? 0 : net.optInt("brokerPriority", 0);
+            if (p < 0 || p > MAX_PRIORITY) {
+                LOGGER.atWarn().log("HiBANetwork.brokerPriority {} is out of range 0..{}, using 0", p, MAX_PRIORITY);
+                return 0;
+            }
+            return p;
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    /**
+     * 選舉、信標、兩個 broker 比較用的分數：優先權 × {@link #PRIORITY_WEIGHT} ＋ CPU 分數。
+     * 還是一個數字，訊息格式不變，新舊版本可以一起比較。
+     */
+    public static float electionScore(int priority, float cpuScore) {
+        return priority * PRIORITY_WEIGHT + Math.max(0f, Math.min(cpuScore, PRIORITY_WEIGHT - 1));
+    }
+
+    /**
+     * init 時收到 broker 信標：本機排名是否比這個 broker 高（同 handleOtherBroker 的規則）。
+     * 欄位缺漏、格式不對、或是本機自己的信標時回傳 false（照舊加入它）。
+     */
+    public static boolean localOutranks(Map<String, Object> info) {
+        String otherName = (String) info.get("nodeName");
+        String otherScoreText = (String) info.get("score");
+        if (otherName == null || otherScoreText == null || otherName.equals(localName)) {
+            return false;
+        }
+        float otherScore;
+        try {
+            otherScore = Float.parseFloat(otherScoreText);
+        } catch (NumberFormatException e) {
+            return false;
+        }
+        boolean otherMandatory = "true".equals(info.get("mandatory"));
+        return !otherBrokerWins(
+                HiBAInitial.mandatoryBroker, HiBANetwork.localScore, localName, otherMandatory, otherScore, otherName);
+    }
+
+    /** MulticastReceiver：init 時聽到排名比本機低的 broker */
+    public static void noteOutrankedBroker(String name) {
+        outrankedBroker = name;
+        outrankedBrokerAt = System.currentTimeMillis();
+    }
+
+    /** 最近聽到的、排名比本機低的 broker（取出後清除）；沒有時為 null */
+    static String takeOutrankedBroker() {
+        String name = outrankedBroker;
+        long at = outrankedBrokerAt;
+        outrankedBroker = null;
+        return name != null && System.currentTimeMillis() - at <= OUTRANKED_VALID_MS ? name : null;
+    }
+
+    /**
+     * 選舉時從各節點分數選出 broker：分數高的優先，分數相同時名稱字母順序小的優先
+     * （和 otherBrokerWins 同一套規則；以前分數相同時看 HashMap 的順序，各節點可能選出不同人，
+     * 兩個 broker 比較時又用名稱，重啟後的結果和選舉不一致）。
+     */
+    public static String bestCandidate(Map<String, Float> scores) {
+        String best = null;
+        float bestScore = 0;
+        for (Map.Entry<String, Float> e : scores.entrySet()) {
+            if (e.getKey() == null || e.getValue() == null) {
+                continue;
+            }
+            if (best == null || otherBrokerWins(false, bestScore, best, false, e.getValue(), e.getKey())) {
+                best = e.getKey();
+                bestScore = e.getValue();
+            }
+        }
+        return best;
     }
 
     static boolean otherBrokerWins(

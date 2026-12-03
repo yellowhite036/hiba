@@ -102,8 +102,13 @@ public class MulticastReceiver implements Runnable {
                                         && !HiBANetwork.isBlacklisted((String) information.get("nodeName"))) {
                                     String nodeName = (String) information.get("nodeName");
                                     String ip = (String) information.get("ip");
-                                    HiBANetwork.brokerInformation.put("nodeName", nodeName);
-                                    HiBANetwork.brokerInformation.put("ip", ip);
+                                    if (MulticastController.localOutranks(information)) {
+                                        // 現任 broker 排名比本機低：不加入，由 MulticastController 接手當 broker
+                                        MulticastController.noteOutrankedBroker(nodeName);
+                                    } else {
+                                        HiBANetwork.brokerInformation.put("nodeName", nodeName);
+                                        HiBANetwork.brokerInformation.put("ip", ip);
+                                    }
                                 }
                                 break;
 
