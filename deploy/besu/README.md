@@ -9,6 +9,7 @@ Hyperledger Besu 私有鏈上（QBFT 共識、零手續費、資料存在硬碟�
 | `deploy_contracts.sh` | 有 Foundry 的 x86 機器（例如 192.168.1.60） | 產生正式的管理員 / 檔案上鏈帳號，部署兩份合約 |
 | `update_env.sh` | Pi | 把 Pi 與節點範本的 env.json 換成新鏈的設定 |
 | `deploy_validator_registry.sh` | 有 Foundry 的 x86 機器 | 部署 ValidatorRegistry（M1 授權簽章的 Validator 名單），用同一把管理員私鑰 |
+| `rebuild_contracts.sh` | Pi（sudo，Foundry） | 鏈清空重建後，把 3 份合約部署回原本的位址，依匯出檔重新登記設備（見「重建鏈」） |
 
 ## 步驟
 
@@ -58,115 +59,87 @@ Hyperledger Besu 私有鏈上（QBFT 共識、零手續費、資料存在硬碟�
 - 已部署過、只要換檔案合約：`bash deploy_contracts.sh --rpc <RPC> --file-only`（沿用已登記的設備）。
 - 不想用設備錢包（例如測試）：env.json 的 `BlockchainFileProtect.useDeviceWallet` 設為 `false`。
 
-## 只同步、不出塊的 Besu 節點（鏈 1）
+## 目前的鏈：5 台 Validator（2026-12-03 重建）
 
-站點內的 HiBA 節點讀自己站點的 Besu，不必每台都連 Pi。同步節點不是 Validator：保存完整帳本、提供 RPC，
-收到的交易經 P2P 轉給 Validator 打包。2026-12-03 起 173 跑一個，根站點（173、141、205）的 `rpcURL` 改讀它。
+| 機器 | Besu 容器 | 角色 | Validator 位址（節點金鑰） |
+|---|---|---|---|
+| 173（192.168.1.173） | `besu-sync` | Validator | `0x274241197e31bd5c352a8c05576e10220d2c89f6` |
+| 141 | `besu-node` | Validator | `0xbf5ebad15f7660f5314e3aff781a54d9a1b43baf` |
+| 205 | `besu-node` | Validator | `0xd75fd7b17bb2c70a6058f754bed8bd343cbe57f3` |
+| 11（10.10.2.11） | `besu-node` | Validator | `0x226130fae4de6f8029bc0567b90051b5d6c3d27a` |
+| 12（10.10.2.12） | `besu-node` | Validator | `0x34e9a66a22facafae25aea0adb0d9eaf1583f564` |
+| Pi（192.168.1.62） | `besu-node1` | 只同步 | （舊的 `0xdb64…`，不在名單內） |
 
-**Validator（Pi）要先開放 P2P**：`~/besu/docker-compose.yml` 加上
+- 出塊要 5 台中 4 台在線（⌈2n/3⌉）：停 1 台照常出塊，停 2 台以上暫停寫入（讀取不受影響），兩個站點之間斷線時也會暫停寫入。
+- HiBA 節點的 `env.json` `rpcURL`：173 讀 `http://192.168.1.173:8545`，141、205、11、12 讀自己本機 `http://127.0.0.1:8545`，Pi 讀自己的 Besu。
+- genesis（所有 Besu 都相同，備份 `genesis.json.before-reset` 是舊鏈的版本）：chainId 20261117、`blockperiodseconds` 2、
+  **`emptyblockperiodseconds` 600**（沒有交易時 10 分鐘一塊，有交易時約 2 秒內打包；鏈一年約多 5 萬塊）、
+  `extraData` 為上表 5 個位址（`besu rlp encode --type=QBFT_EXTRA_DATA`，位址排序後）。
+- 節點金鑰是 Besu 第一次啟動時在 `~/besu/data/key` 產生的；Validator 位址＝該公鑰的 keccak 後 20 bytes
+  （`cast keccak 0x<enode 公鑰> | cut -c27-66`）。清資料庫時要保留 `key`。
+- **QBFT 投票 API 只開在本機**：8545（區網）只開 `ETH,NET,WEB3,TXPOOL`；`QBFT` 只開在 WebSocket `127.0.0.1:8546`，
+  在那台機器上用 `python3 ~/besu/qbft_rpc.py qbft_getValidatorsByBlockNumber '["latest"]'`、
+  `python3 ~/besu/qbft_rpc.py qbft_proposeValidatorVote '["0x<位址>", true]'`。否則區網上任何人都能對每台送投票、湊過半數加入自己的 Validator。
+  （Pi 的 8545 仍開著 QBFT，它不是 Validator，投票無效。）
+- 11、12 的 UDP 探索回不去（173 沒有通往 10.10.2.x 的路由），所以用 `--static-nodes-file`（`~/besu/static-nodes.json`：Pi、173、205）
+  主動以 TCP 連上去；沒有它會一直 `Waiting for 5 peers minimum`、0 peers。
 
-```yaml
-    ports:
-      - "30303:30303/tcp"
-      - "30303:30303/udp"
-    command:
-      - --p2p-host=192.168.1.62     # 對外位址；不設的話 enode 會是 Docker 內部位址，別台連不到
-```
+### 新增一台 Besu（Validator 或只同步）
 
-Pi 的 enode（給同步節點當 bootnode）：
+1. 裝 `docker.io`、`docker-compose-v2`，帳號加入 `docker` 群組。
+2. `~/besu/genesis.json` 從任何一台複製（必須完全相同），`~/besu/data` 空目錄，`docker-compose.yml` 照 141 的版本改 `--p2p-host`
+   （bootnodes：Pi、173；在 10.10.2.x 這類回不去的網段再加 static nodes）。`docker compose up -d`。
+3. 同步：區塊少的時候幾分鐘；第一次可在 log 看到 `Unable to retrieve blocks … Restarting after short delay.`，會自己重試。
+   `eth_blockNumber` 和其他台一致才算追上。
+4. 要成為 Validator：在**現有每台 Validator** 上 `python3 ~/besu/qbft_rpc.py qbft_proposeValidatorVote '["0x<新位址>", true]'`，
+   過半數投票後下一個 epoch 前生效（`qbft_getValidatorsByBlockNumber` 確認）。投票是鏈上變更，先確認。
+5. HiBA 節點的 `rpcURL` 改讀它（先備份 env.json），重啟 HiBA。
 
-```bash
-curl -s -X POST -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","method":"net_enode","params":[],"id":1}' http://192.168.1.62:8545
-```
+### 重建鏈（清空）時：合約放回原本的位址
 
-**同步節點**（例：173，帳號 `abcd`，需要 `docker.io`、`docker-compose-v2`，帳號加入 `docker` 群組）：
-`~/besu/genesis.json` 從 Pi 的 `~/besu/genesis.json` 複製（必須完全相同），`~/besu/data` 建空目錄，
-`~/besu/docker-compose.yml`：
+合約位址只由部署者與 nonce 決定。舊鏈上管理員（`0xd98f…Bac5`）的 nonce 0 = TPMDeviceRegistry、8 = FileProtectionContract、
+26 = ValidatorRegistry。`rebuild_contracts.sh` 在新鏈上照這些 nonce 部署（中間用 0 元自轉帳補號），再依匯出檔重新登記設備、
+綁定錢包、套用 ValidatorRegistry 的例外，所以**節點的 env.json 都不用改**：
 
-```yaml
-services:
-  besu:
-    image: hyperledger/besu:26.11.0     # 和 Validator 同一版
-    container_name: besu-sync
-    restart: unless-stopped
-    user: "1000:1000"
-    network_mode: host
-    environment:
-      - BESU_OPTS=-Xmx1g
-    # 映像預設開 JFR，每次啟動在 /tmp 留約 250 MB，容器重啟不會清；啟動前先清掉
-    entrypoint:
-      - /bin/sh
-      - -c
-      - 'rm -rf /tmp/20*_1 /tmp/librocksdbjni*.so /tmp/besu_native_ec@*; exec besu-entry.sh "$$@"'
-      - besu-wrap
-    volumes:
-      - ./genesis.json:/config/genesis.json:ro
-      - ./data:/data
-    command:
-      - --data-path=/data
-      - --genesis-file=/config/genesis.json
-      - --min-gas-price=0
-      - --sync-mode=FULL
-      - --p2p-host=192.168.1.173
-      - --p2p-port=30303
-      - --bootnodes=enode://<Pi 的 enode 公鑰>@192.168.1.62:30303
-      - --host-allowlist=*
-      - --rpc-http-enabled
-      - --rpc-http-host=0.0.0.0
-      - --rpc-http-port=8545
-      - --rpc-http-api=ETH,NET,WEB3,TXPOOL,QBFT
-      - --rpc-http-cors-origins=*
-```
+1. 清空前先在 Pi 匯出（唯讀）：設備（EK、公鑰、active、錢包）與 ValidatorRegistry 的例外 → `~/chain-export-20261203.json`。
+2. 停掉所有 Besu，刪除 `data/` 底下除了 `key` 以外的東西，換新 genesis，啟動，確認出塊。
+3. Pi：`sudo env "PATH=/home/user/.foundry/bin:$PATH" bash rebuild_contracts.sh --export <匯出檔> --contracts <合約目錄>`。
+- 鏈上的檔案紀錄（FileProtectionContract 的上傳紀錄）不會搬，重建後是空的；檔案本身還在各節點。
+- 從 PowerShell 執行的 `.ps1` 不要放中文註解：Windows PowerShell 5.1 讀沒有 BOM 的 UTF-8 會亂碼，下一行指令可能被當成註解吃掉。
 
-```bash
-cd ~/besu && docker compose up -d
-```
-
-- 第一次要從第 1 塊同步（2026-12-03 約 59 萬塊，173 約 25 分鐘，每秒 400～450 塊；資料約 1.4 GB、記憶體約 1 GB）。
-  過程中會看到 `Unable to retrieve blocks … Chain download failed. Restarting after short delay.`，會自己重試，不影響。
-- `eth_syncing` 回 `false`、`eth_blockNumber` 和 Pi 相差 1～2 塊以內才算追上；同步中不接受交易。
-- 追上之後把站點內節點的 `~/HiBA/env.json` 的 `rpcURL` 改成 `http://<同步節點>:8545`（先備份），重啟 HiBA。
-  啟動 log 的 `RPC URL:` 會顯示新位址。
-
-**2026-12-03 驗證結果**
+**2026-12-03 重建與驗證**
 
 | 項目 | 結果 |
 |---|---|
-| 同步 | 173 追到 591,975 塊，和 Pi 一致 |
-| 交易經同步節點送出 | 一次性帳號經 173 送 0 元交易，Pi 打包在 591,981 塊（status true），173 讀得到同一張收據；兩邊該塊 hash 相同 |
-| 根站點改讀 173 | 173、141、205 重啟後 `RPC URL: http://192.168.1.173:8545`，TLS 對照鏈上 EK、Registry 權限檢查正常；205 取 141 的檔案成功；173 重啟約 1 分鐘內回到根 broker |
-| Pi 的 Besu 停機 | 停 Pi 的 Besu 約 1 分 45 秒：173 照常回應（Registry、ValidatorRegistry 讀得到）；這段時間重啟 205，它照樣連回 173、從鏈上查 EK 並完成 TLS，取檔成功。Pi 是唯一 Validator，停機期間不出塊，重開後 Pi、173 都從 592,185 塊繼續 |
+| 重建 | 6 台 Besu 清空換新 genesis，第 1 塊由 173 出（round 1）；3 份合約部署回原位址；7 台設備重新登記（173、141、205、11、12、Pi、R1），5 個錢包綁定，Pi 的授權投票暫停；M1 門檻 4／active 6 |
+| HiBA | 5 台都在線；205 重啟後從新鏈查到 173 的 EK 並完成 TLS；205 取 141 的檔案成功 |
+| 5 台都在 | 交易 0.9 秒打包（出塊者 141） |
+| 停 12（4/5） | 交易 1.6 秒打包（出塊者 205） |
+| 再停 Pi | 交易 2.4 秒打包（出塊者 11） |
+| 再停 11（3/5） | 停止出塊（預期） |
+| 11 開回來（4/5） | 約 **8.5 分鐘**後才恢復出塊，之後交易 0.4 秒打包，6 台高度與 genesis 一致 |
+| 改讀本機 Besu | 141、205、11、12 重啟後 `RPC URL: http://127.0.0.1:8545`，取檔成功 |
 
-## 空區塊間隔（磁碟用量）
+**恢復慢的原因**：QBFT 每一輪逾時從 `requesttimeoutseconds`（4 秒）開始、每輪加倍。停了約 4 分鐘時已在第 7 輪（約 8.5 分鐘），
+人數湊回來後也要等這一輪到期；若該輪的提議者正好是停機的那台，還要再等下一輪。停越久恢復越久。
 
-QBFT 沒有交易時也照 `blockperiodseconds`（2 秒）出空區塊，每塊約 1 KB，鏈每天長約 45 MB（每台 Besu 都要存一份）。
-2026-12-03 起從第 **593,218** 塊開始 `emptyblockperiodseconds: 60`：沒有交易時每 60 秒一塊，有交易時照樣 2 秒左右打包，
-鏈每天長約 1.5～2 MB。設定寫在 genesis 的 `config.transitions`（genesis hash 不變，不用重建鏈）：
+### 歷史
 
-```json
-    "transitions": {
-      "qbft": [
-        { "block": 593218, "emptyblockperiodseconds": 60 }
-      ]
-    }
-```
+- 鏈 1（2026-12-03 上午）：173 先以只同步節點追上舊鏈（59 萬塊，約 25 分鐘），根站點改讀它；停 Pi 的 Besu 時根站點仍讀得到鏈。
+- 同日舊鏈從第 593,218 塊起用 genesis `transitions` 把空區塊間隔改成 60 秒（genesis hash 不變，備份 `genesis.json.before-emptyblock`）；
+  之後決定重建，改成上面的 5 台 Validator、空區塊 600 秒。
+- 舊鏈每 2 秒一個空區塊（約 1 KB），鏈每天長約 45 MB，是重建的原因之一。
 
-- **每一台 Besu**（Validator 與同步節點）的 genesis 都要完全相同；新加入的節點直接用含 transitions 的版本。
-  改之前的版本備份為 `genesis.json.before-emptyblock`（Pi、173）。
-- 要再改：在 `qbft` 陣列加一筆新的 `{ "block": <未來的區塊>, ... }`，所有節點換 genesis，在該區塊前逐台重啟。
-- 原地改寫檔案（保留 inode），容器的 bind mount 才看得到新內容；改完 `docker restart`。
-- 測試鏈驗證（Besu 26.11.0，10 秒）：生效前每 2 秒一塊、生效後沒有交易時每 10 秒一塊；送交易 2.2～2.4 秒內打包。
+## 還沒處理
 
-## 還沒處理（鏈 1 之後）
-
-- Pi 的 compose 用 `hyperledger/besu:latest`（目前是 26.11.0）；重建容器時可能換版，和同步節點不同版。要換版時兩邊一起換。
-- `setup_besu.sh` 產生的 compose 還沒有 30303 對外、`--p2p-host` 和 JFR 清理，產生的 genesis 也沒有 `emptyblockperiodseconds`；
-  目前 Pi 上的是手動改過的（備份 `docker-compose.yml.before-chain1`、`genesis.json.before-emptyblock`）。
+- Pi 的 compose 用 `hyperledger/besu:latest`（目前是 26.11.0），其他台固定 26.11.0；Pi 重建容器時可能換版。要換版時全部一起換。
+- `setup_besu.sh` 產生的是「Pi 上 1～4 個 Validator」的舊架構，沒有上面這些設定；新增機器照「新增一台 Besu」手動做。
 - 8545、30303 都對整個區網開放，沒有節點白名單；開到公網前要先加（見 `docs/TARGET_ARCHITECTURE.md`）。
-- 11、12（10.10.2.x 站點）仍讀 Pi；要讀自己站點的 Besu 是鏈 2。
+- 停機後恢復慢：可考慮調低 `requesttimeoutseconds`（要換 genesis transitions、全部重啟）。
+- `--sync-mode=FULL` 加 Bonsai 會關掉 trie log 上限（log：`Forcing --bonsai-limit-trie-logs-enabled=false`），區塊少時影響不大。
+- 新設備免同步（快照複製）還沒做。
 
 ## 注意
 
-- 4 個驗證節點都在同一台 Pi 上時，Pi 壞掉整條鏈就停了；正式環境把節點分散到不同機器。
 - RPC（8545）目前對整個區網開放；正式環境用防火牆只開放給 HiBA 的機器。
 - `setup_besu.sh` 預設用 `hyperledger/besu:latest`；要固定版本可設 `BESU_IMAGE=hyperledger/besu:<版本>`。
