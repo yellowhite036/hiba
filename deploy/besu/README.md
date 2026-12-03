@@ -58,6 +58,92 @@ Hyperledger Besu 私有鏈上（QBFT 共識、零手續費、資料存在硬碟�
 - 已部署過、只要換檔案合約：`bash deploy_contracts.sh --rpc <RPC> --file-only`（沿用已登記的設備）。
 - 不想用設備錢包（例如測試）：env.json 的 `BlockchainFileProtect.useDeviceWallet` 設為 `false`。
 
+## 只同步、不出塊的 Besu 節點（鏈 1）
+
+站點內的 HiBA 節點讀自己站點的 Besu，不必每台都連 Pi。同步節點不是 Validator：保存完整帳本、提供 RPC，
+收到的交易經 P2P 轉給 Validator 打包。2026-12-03 起 173 跑一個，根站點（173、141、205）的 `rpcURL` 改讀它。
+
+**Validator（Pi）要先開放 P2P**：`~/besu/docker-compose.yml` 加上
+
+```yaml
+    ports:
+      - "30303:30303/tcp"
+      - "30303:30303/udp"
+    command:
+      - --p2p-host=192.168.1.62     # 對外位址；不設的話 enode 會是 Docker 內部位址，別台連不到
+```
+
+Pi 的 enode（給同步節點當 bootnode）：
+
+```bash
+curl -s -X POST -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","method":"net_enode","params":[],"id":1}' http://192.168.1.62:8545
+```
+
+**同步節點**（例：173，帳號 `abcd`，需要 `docker.io`、`docker-compose-v2`，帳號加入 `docker` 群組）：
+`~/besu/genesis.json` 從 Pi 的 `~/besu/genesis.json` 複製（必須完全相同），`~/besu/data` 建空目錄，
+`~/besu/docker-compose.yml`：
+
+```yaml
+services:
+  besu:
+    image: hyperledger/besu:26.11.0     # 和 Validator 同一版
+    container_name: besu-sync
+    restart: unless-stopped
+    user: "1000:1000"
+    network_mode: host
+    environment:
+      - BESU_OPTS=-Xmx1g
+    # 映像預設開 JFR，每次啟動在 /tmp 留約 250 MB，容器重啟不會清；啟動前先清掉
+    entrypoint:
+      - /bin/sh
+      - -c
+      - 'rm -rf /tmp/20*_1 /tmp/librocksdbjni*.so /tmp/besu_native_ec@*; exec besu-entry.sh "$$@"'
+      - besu-wrap
+    volumes:
+      - ./genesis.json:/config/genesis.json:ro
+      - ./data:/data
+    command:
+      - --data-path=/data
+      - --genesis-file=/config/genesis.json
+      - --min-gas-price=0
+      - --sync-mode=FULL
+      - --p2p-host=192.168.1.173
+      - --p2p-port=30303
+      - --bootnodes=enode://<Pi 的 enode 公鑰>@192.168.1.62:30303
+      - --host-allowlist=*
+      - --rpc-http-enabled
+      - --rpc-http-host=0.0.0.0
+      - --rpc-http-port=8545
+      - --rpc-http-api=ETH,NET,WEB3,TXPOOL,QBFT
+      - --rpc-http-cors-origins=*
+```
+
+```bash
+cd ~/besu && docker compose up -d
+```
+
+- 第一次要從第 1 塊同步（2026-12-03 約 59 萬塊，173 約 25 分鐘，每秒 400～450 塊；資料約 1.4 GB、記憶體約 1 GB）。
+  過程中會看到 `Unable to retrieve blocks … Chain download failed. Restarting after short delay.`，會自己重試，不影響。
+- `eth_syncing` 回 `false`、`eth_blockNumber` 和 Pi 相差 1～2 塊以內才算追上；同步中不接受交易。
+- 追上之後把站點內節點的 `~/HiBA/env.json` 的 `rpcURL` 改成 `http://<同步節點>:8545`（先備份），重啟 HiBA。
+  啟動 log 的 `RPC URL:` 會顯示新位址。
+
+**2026-12-03 驗證結果**
+
+| 項目 | 結果 |
+|---|---|
+| 同步 | 173 追到 591,975 塊，和 Pi 一致 |
+| 交易經同步節點送出 | 一次性帳號經 173 送 0 元交易，Pi 打包在 591,981 塊（status true），173 讀得到同一張收據；兩邊該塊 hash 相同 |
+| 根站點改讀 173 | 173、141、205 重啟後 `RPC URL: http://192.168.1.173:8545`，TLS 對照鏈上 EK、Registry 權限檢查正常；205 取 141 的檔案成功；173 重啟約 1 分鐘內回到根 broker |
+| Pi 的 Besu 停機 | 停 Pi 的 Besu 約 1 分 45 秒：173 照常回應（Registry、ValidatorRegistry 讀得到）；這段時間重啟 205，它照樣連回 173、從鏈上查 EK 並完成 TLS，取檔成功。Pi 是唯一 Validator，停機期間不出塊，重開後 Pi、173 都從 592,185 塊繼續 |
+
+**還沒處理**
+
+- Pi 的 compose 用 `hyperledger/besu:latest`（目前是 26.11.0）；重建容器時可能換版，和同步節點不同版。要換版時兩邊一起換。
+- `setup_besu.sh` 產生的 compose 還沒有 30303 對外、`--p2p-host` 和 JFR 清理；目前 Pi 上的是手動改過的（備份 `docker-compose.yml.before-chain1`）。
+- 8545、30303 都對整個區網開放，沒有節點白名單；開到公網前要先加（見 `docs/TARGET_ARCHITECTURE.md`）。
+- 11、12（10.10.2.x 站點）仍讀 Pi；要讀自己站點的 Besu 是鏈 2。
+
 ## 注意
 
 - 4 個驗證節點都在同一台 Pi 上時，Pi 壞掉整條鏈就停了；正式環境把節點分散到不同機器。
