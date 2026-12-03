@@ -137,10 +137,31 @@ cd ~/besu && docker compose up -d
 | 根站點改讀 173 | 173、141、205 重啟後 `RPC URL: http://192.168.1.173:8545`，TLS 對照鏈上 EK、Registry 權限檢查正常；205 取 141 的檔案成功；173 重啟約 1 分鐘內回到根 broker |
 | Pi 的 Besu 停機 | 停 Pi 的 Besu 約 1 分 45 秒：173 照常回應（Registry、ValidatorRegistry 讀得到）；這段時間重啟 205，它照樣連回 173、從鏈上查 EK 並完成 TLS，取檔成功。Pi 是唯一 Validator，停機期間不出塊，重開後 Pi、173 都從 592,185 塊繼續 |
 
-**還沒處理**
+## 空區塊間隔（磁碟用量）
+
+QBFT 沒有交易時也照 `blockperiodseconds`（2 秒）出空區塊，每塊約 1 KB，鏈每天長約 45 MB（每台 Besu 都要存一份）。
+2026-12-03 起從第 **593,218** 塊開始 `emptyblockperiodseconds: 60`：沒有交易時每 60 秒一塊，有交易時照樣 2 秒左右打包，
+鏈每天長約 1.5～2 MB。設定寫在 genesis 的 `config.transitions`（genesis hash 不變，不用重建鏈）：
+
+```json
+    "transitions": {
+      "qbft": [
+        { "block": 593218, "emptyblockperiodseconds": 60 }
+      ]
+    }
+```
+
+- **每一台 Besu**（Validator 與同步節點）的 genesis 都要完全相同；新加入的節點直接用含 transitions 的版本。
+  改之前的版本備份為 `genesis.json.before-emptyblock`（Pi、173）。
+- 要再改：在 `qbft` 陣列加一筆新的 `{ "block": <未來的區塊>, ... }`，所有節點換 genesis，在該區塊前逐台重啟。
+- 原地改寫檔案（保留 inode），容器的 bind mount 才看得到新內容；改完 `docker restart`。
+- 測試鏈驗證（Besu 26.11.0，10 秒）：生效前每 2 秒一塊、生效後沒有交易時每 10 秒一塊；送交易 2.2～2.4 秒內打包。
+
+## 還沒處理（鏈 1 之後）
 
 - Pi 的 compose 用 `hyperledger/besu:latest`（目前是 26.11.0）；重建容器時可能換版，和同步節點不同版。要換版時兩邊一起換。
-- `setup_besu.sh` 產生的 compose 還沒有 30303 對外、`--p2p-host` 和 JFR 清理；目前 Pi 上的是手動改過的（備份 `docker-compose.yml.before-chain1`）。
+- `setup_besu.sh` 產生的 compose 還沒有 30303 對外、`--p2p-host` 和 JFR 清理，產生的 genesis 也沒有 `emptyblockperiodseconds`；
+  目前 Pi 上的是手動改過的（備份 `docker-compose.yml.before-chain1`、`genesis.json.before-emptyblock`）。
 - 8545、30303 都對整個區網開放，沒有節點白名單；開到公網前要先加（見 `docs/TARGET_ARCHITECTURE.md`）。
 - 11、12（10.10.2.x 站點）仍讀 Pi；要讀自己站點的 Besu 是鏈 2。
 
