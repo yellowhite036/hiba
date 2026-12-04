@@ -115,7 +115,7 @@ public class HiBANetwork implements SdnNetwork {
     private static final long SEND_MESSAGE_TIMEOUT_SECONDS = 10; // sendMessage() max wait for a reply
 
     private volatile Channel brokerChannel; // lower layer connection to upper layer broker channel.
-    private Channel accountingServerChannel; // Accounting server heartBeat channel.
+    private volatile Channel accountingServerChannel; // Accounting server heartBeat channel.（AcctRole 從其他執行緒讀）
 
     private final Map<Channel, Map.Entry<String, String>> clients = new ConcurrentHashMap<>(); // Broker manages the
     // lower
@@ -258,6 +258,11 @@ public class HiBANetwork implements SdnNetwork {
             return upper != null && upper.isActive() && upper.remoteAddress() instanceof InetSocketAddress a
                     ? a.getAddress().getHostAddress()
                     : null;
+        });
+        // acct 連線還連著：連著的那台就是目前的 accounting server（它不再擔任時會關掉所有 acct 連線）
+        AcctRole.setConnectedAcctSupplier(() -> {
+            Channel acct = accountingServerChannel;
+            return acct != null && acct.isActive() ? accountingServerHost : null;
         });
 
         TPMDeviceRegistryConfig tpmDeviceRegistryConfig =

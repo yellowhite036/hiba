@@ -81,14 +81,46 @@ Hyperledger Besu 私有鏈上（QBFT 共識、零手續費、資料存在硬碟�
   在那台機器上用 `python3 ~/besu/qbft_rpc.py qbft_getValidatorsByBlockNumber '["latest"]'`、
   `python3 ~/besu/qbft_rpc.py qbft_proposeValidatorVote '["0x<位址>", true]'`。否則區網上任何人都能對每台送投票、湊過半數加入自己的 Validator。
   （Pi 的 8545 仍開著 QBFT，它不是 Validator，投票無效。）
-- 11、12 的 UDP 探索回不去（173 沒有通往 10.10.2.x 的路由），所以用 `--static-nodes-file`（`~/besu/static-nodes.json`：Pi、173、205）
-  主動以 TCP 連上去；沒有它會一直 `Waiting for 5 peers minimum`、0 peers。
+- **ADMIN 也只開在本機**：`--rpc-ws-api=QBFT,ETH,NET,ADMIN`（127.0.0.1:8546），給 HiBA 加減 peer 用（見下一節）。
+
+### Besu 要連哪些節點：由 HiBA 管理（與網路架構無關）
+
+不再依網段手寫 static nodes。規則只有一條：**每台 Besu 都去連其他所有已知的 Besu**。
+連得上的方向自然會成功：NAT 後面的節點（例如 10.10.2.x）往外連；上層連不到下層只是失敗，連線由下層建立。
+
+1. HiBA 每 30 秒回報本機 Besu 狀態時帶上 enode；accounting server 在回覆裡附上**其他 Besu 的 enode 名單**
+   （Validator：用 enode 公鑰重新算出位址、比對鏈上的 Validator 名單；只同步的節點：只收已知 HiBA 節點回報的）。
+   假的 enode 沒有用：Besu 建立連線時會驗證公鑰。
+2. 節點依公鑰合併進 `~/HiBA/besu_peers.json`（新位址取代舊位址；7 天沒出現才移除，所以 accounting server 剛重開、名單不完整時不會刪掉節點），然後
+   - **寫 `~/besu/static-nodes.json`**（容器以 `--static-nodes-file` 掛進去）：Besu 重開時直接照名單連，不用等 HiBA；
+     HiBA 壞掉或 accounting server 離線時，鏈照樣連得起來；
+   - **經本機 ADMIN 即時補連線**（`admin_peers` 比對、`admin_addPeer` 補上、`admin_removePeer` 移除換了位址的舊連線），不用重開 Besu。
+3. env.json（`Blockchain` 區塊，可不設）：`staticNodesFile`（預設 `~/besu/static-nodes.json`，`~/besu` 存在才寫；設成 `""` 不寫）、
+   `adminWsUrl`（預設 `ws://127.0.0.1:8546`；設成 `""` 不用 ADMIN）。`rpcURL` 不是本機時兩者都不做。
+4. 結果在 `/api/besu` 各節點的 `peerSync`（名單數、寫檔與 ADMIN 的狀態）。
+
+把現有的一台改成這個設定（可重複執行；**一次一台**，等它追上再做下一台，Validator 不能同時停兩台以上）：
+
+```bash
+bash ~/besu/besu_peers.sh apply --dry-run   # 先看會改什麼
+bash ~/besu/besu_peers.sh apply             # 改 docker-compose.yml（備份 .before-peers）、重建容器、等追上
+bash ~/besu/besu_peers.sh status            # compose、static-nodes.json、admin_peers
+```
+
+`apply` 會在 `--rpc-ws-api` 加 `ADMIN`、掛上 `static-nodes.json`、加 `--static-nodes-file`；static-nodes.json 不存在時先放 bootnodes
+（或 `--seed enode,...` 給的名單），HiBA 換新版後會改寫成完整名單。容器不是 host 網路（例如 Pi 的 bridge）時，
+8546 要另外對應到主機的 `127.0.0.1`。
+
+2026-12-04 已套用 173、141、205、11、12，Pi 手動改（bridge 網路：`ports` 加 `"127.0.0.1:8546:8546"`、容器內 `--rpc-ws-host=0.0.0.0`，
+映像固定 26.11.0，備份 `docker-compose.yml.before-peers`）。HiBA 換版（ba19e70a）後 6 台 Besu 兩兩相連（每台 5 條），
+各節點 `peerSync` 都是 名單 5、寫檔 ok、ADMIN ok。之前 141 和 11、12 之間、11 和 12 之間都沒有連線，Pi 關機時 11、12 各只剩 2 條。
 
 ### 新增一台 Besu（Validator 或只同步）
 
 1. 裝 `docker.io`、`docker-compose-v2`，帳號加入 `docker` 群組。
-2. `~/besu/genesis.json` 從任何一台複製（必須完全相同），`~/besu/data` 空目錄，`docker-compose.yml` 照 141 的版本改 `--p2p-host`
-   （bootnodes：Pi、173；在 10.10.2.x 這類回不去的網段再加 static nodes）。`docker compose up -d`。
+2. `~/besu/genesis.json` 從任何一台複製（必須完全相同），再產生標準設定（`docker-compose.node.yml`）：
+   `bash besu_peers.sh init --p2p-host <這台的 IP> --bootnodes <accounting server 的 Besu enode>`，然後 `cd ~/besu && docker compose up -d`。
+   不用依網段加 static nodes：HiBA 回報後約 30 秒，其他節點的名單裡就有它，它的名單裡也有其他節點。
 3. 同步：區塊少的時候幾分鐘；第一次可在 log 看到 `Unable to retrieve blocks … Restarting after short delay.`，會自己重試。
    `eth_blockNumber` 和其他台一致才算追上。
 4. 要成為 Validator：在**現有每台 Validator** 上 `python3 ~/besu/qbft_rpc.py qbft_proposeValidatorVote '["0x<新位址>", true]'`，
@@ -133,7 +165,7 @@ Hyperledger Besu 私有鏈上（QBFT 共識、零手續費、資料存在硬碟�
 ## 還沒處理
 
 - Pi 的 compose 用 `hyperledger/besu:latest`（目前是 26.11.0），其他台固定 26.11.0；Pi 重建容器時可能換版。要換版時全部一起換。
-- `setup_besu.sh` 產生的是「Pi 上 1～4 個 Validator」的舊架構，沒有上面這些設定；新增機器照「新增一台 Besu」手動做。
+- `setup_besu.sh` 產生的是「Pi 上 1～4 個 Validator」的舊架構，沒有上面這些設定；新增機器用 `besu_peers.sh init`。
 - 8545、30303 都對整個區網開放，沒有節點白名單；開到公網前要先加（見 `docs/TARGET_ARCHITECTURE.md`）。
 - 停機後恢復慢：可考慮調低 `requesttimeoutseconds`（要換 genesis transitions、全部重啟）。
 - `--sync-mode=FULL` 加 Bonsai 會關掉 trie log 上限（log：`Forcing --bonsai-limit-trie-logs-enabled=false`），區塊少時影響不大。

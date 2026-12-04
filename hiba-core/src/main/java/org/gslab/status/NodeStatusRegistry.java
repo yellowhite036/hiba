@@ -157,6 +157,11 @@ public final class NodeStatusRegistry {
         return enabled;
     }
 
+    /** 是否為已知的 HiBA 節點名稱（節點表或 accounting server 自己）：Besu 節點目錄只收這些名稱回報的只同步節點 */
+    public boolean isKnownNode(String name) {
+        return name != null && !name.isEmpty() && (nodes.containsKey(name) || name.equals(accountingServerName));
+    }
+
     /** 由根網段的 broker 代理時為 true（專用的 accounting server 為 false） */
     public boolean isActing() {
         return enabled && actingAddress != null;

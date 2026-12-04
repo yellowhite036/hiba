@@ -1,0 +1,43 @@
+# 單台 Besu 節點的標準設定（besu_peers.sh init 會把 @P2P_HOST@、@BOOTNODES@、@IMAGE@ 換掉，寫成 ~/besu/docker-compose.yml）
+# - 先只同步；要當 Validator，由現有 Validator 投票加入（README「新增一台 Besu」）
+# - 8545（區網）只開讀寫鏈需要的 API；QBFT 投票與 ADMIN（加減 peer）只開在本機 WebSocket 127.0.0.1:8546
+# - 要連哪些節點由 HiBA 管理（BesuPeers）：寫 static-nodes.json（Besu 重開時照它連），並經 ADMIN 即時補連線；
+#   所以不需要依網段手寫 static nodes，bootnodes 只用來第一次找到 accounting server 的 Besu
+services:
+  besu:
+    image: @IMAGE@
+    container_name: besu-node
+    restart: unless-stopped
+    user: "1000:1000"
+    network_mode: host
+    environment:
+      - BESU_OPTS=-Xmx1g
+    # 映像預設開 JFR，每次啟動在 /tmp 留約 250 MB；啟動前先清掉
+    entrypoint:
+      - /bin/sh
+      - -c
+      - 'rm -rf /tmp/20*_1 /tmp/librocksdbjni*.so /tmp/besu_native_ec@*; exec besu-entry.sh "$$@"'
+      - besu-wrap
+    volumes:
+      - ./genesis.json:/config/genesis.json:ro
+      - ./data:/data
+      - ./static-nodes.json:/config/static-nodes.json:ro
+    command:
+      - --data-path=/data
+      - --genesis-file=/config/genesis.json
+      - --min-gas-price=0
+      - --sync-mode=FULL
+      - --p2p-host=@P2P_HOST@
+      - --p2p-port=30303
+      - --static-nodes-file=/config/static-nodes.json
+      - --bootnodes=@BOOTNODES@
+      - --host-allowlist=*
+      - --rpc-http-enabled
+      - --rpc-http-host=0.0.0.0
+      - --rpc-http-port=8545
+      - --rpc-http-api=ETH,NET,WEB3,TXPOOL
+      - --rpc-http-cors-origins=*
+      - --rpc-ws-enabled
+      - --rpc-ws-host=127.0.0.1
+      - --rpc-ws-port=8546
+      - --rpc-ws-api=QBFT,ADMIN,ETH,NET

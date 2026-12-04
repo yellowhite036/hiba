@@ -24,7 +24,11 @@ import org.slf4j.LoggerFactory;
  * <li>相容舊架構：{@code accountingServer} 位址上若還跑著專用的 accounting server（isAccountingServer=true），
  *     就由它擔任，根網段的 broker 不代理（{@link #dedicatedAcctAlive()}）。</li>
  * <li>其他網段的節點用 {@link #currentAcct()} 找出目前的 accounting server：依序問設定的位址、
- *     自己的上層 broker，都不行再同時詢問根網段每個位址的 HTTP {@code /api/acct}。</li>
+ *     上次找到的、自己的上層 broker、env.json {@code CrossSite.upperBrokers}，都不行（且不是跨網路站點）
+ *     再同時詢問根網段每個位址的 HTTP {@code /api/acct}。</li>
+ * <li>broker 的 acct 連線（{@link #acctPort()}）還連著時，連著的那台就是目前的 accounting server
+ *     （它不再擔任時會關掉所有 acct 連線）：{@link #knownAcct()} 直接用它回答，不靠會過期的快取，
+ *     所以下層節點問 broker 時一定問得到。</li>
  * </ul>
  */
 public final class AcctRole {
@@ -43,6 +47,7 @@ public final class AcctRole {
     private static volatile String cachedAcct;
     private static volatile long cachedAt = 0;
     private static volatile long lastAttempt = 0;
+    private static volatile String lastFound; // 上次找到的（設定的位址離線時先問它）
 
     private static volatile boolean dedicatedAlive = false;
     private static volatile long dedicatedCheckedAt = 0;
@@ -117,6 +122,10 @@ public final class AcctRole {
             }
             return null;
         }
+        String connected = connectedAcct();
+        if (connected != null) {
+            return connected;
+        }
         String c = cachedAcct;
         return c != null && System.currentTimeMillis() - cachedAt < CACHE_MS * 4 ? c : null;
     }
@@ -134,6 +143,10 @@ public final class AcctRole {
         if (isRootTier()) {
             return knownAcct() != null ? knownAcct() : (dedicatedAcctAlive() ? seed() : null);
         }
+        String connected = connectedAcct();
+        if (connected != null) {
+            return connected;
+        }
         if (cachedAcct != null && now - cachedAt < CACHE_MS) {
             return cachedAcct;
         }
@@ -147,6 +160,9 @@ public final class AcctRole {
         }
         cachedAcct = found;
         cachedAt = found == null ? 0 : now;
+        if (found != null) {
+            lastFound = found;
+        }
         return found;
     }
 
@@ -157,15 +173,53 @@ public final class AcctRole {
         upperBroker = supplier;
     }
 
+    /** 由 HiBANetwork 提供：acct 連線還連著時，連著的 accounting server IP（沒有時回傳 null） */
+    private static volatile Supplier<String> connectedAcctSupplier = () -> null;
+
+    static void setConnectedAcctSupplier(Supplier<String> supplier) {
+        connectedAcctSupplier = supplier;
+    }
+
+    private static String connectedAcct() {
+        try {
+            String c = connectedAcctSupplier.get();
+            return isIp(c) && !c.equals(HiBANetwork.LOCAL_IP) ? c : null;
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    /** 測試用：清掉所有狀態 */
+    static synchronized void reset() {
+        acting = false;
+        cachedAcct = null;
+        cachedAt = 0;
+        lastAttempt = 0;
+        lastFound = null;
+        dedicatedAlive = false;
+        dedicatedCheckedAt = 0;
+        upperBroker = () -> null;
+        connectedAcctSupplier = () -> null;
+    }
+
     private static String resolve() {
         String seed = seed();
         String answer = ask(seed);
         if (answer != null) {
             return answer;
         }
-        // 上層 broker 一定知道目前的 accounting server（它自己就是，或它已經找到了）；本機是一般節點時問自己的 broker
-        for (String host : new String[] {upperBroker.get(), HiBANetwork.BROKER_IP}) {
-            if (isIp(host) && !host.equals(seed) && !host.equals(HiBANetwork.LOCAL_IP)) {
+        // 依序：上次找到的；上層 broker（它自己就是，或它的 acct 連線連著目前那台）；本機是一般節點時自己的 broker；
+        // 跨網路站點設定的上層（一般節點沒有上層 broker 連線，自己的 broker 剛好不知道時也問得到）
+        List<String> asked = new ArrayList<>();
+        asked.add(seed);
+        List<String> candidates = new ArrayList<>();
+        candidates.add(lastFound);
+        candidates.add(upperBroker.get());
+        candidates.add(HiBANetwork.BROKER_IP);
+        candidates.addAll(CrossSite.get().upperBrokers());
+        for (String host : candidates) {
+            if (isIp(host) && !asked.contains(host) && !host.equals(HiBANetwork.LOCAL_IP)) {
+                asked.add(host);
                 answer = ask(host);
                 if (answer != null) {
                     return answer;

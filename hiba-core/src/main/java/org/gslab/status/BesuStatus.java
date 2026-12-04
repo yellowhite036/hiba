@@ -54,8 +54,11 @@ import org.web3j.utils.Numeric;
  * （/proc/net/tcp、tcp6）中連到本機 P2P 埠（net_enode 的埠，預設 30303）或從本機連出去的已建立連線，
  * accounting server 依 IP 對應回節點，畫成拓撲。Besu 用 bridge 網路（如 Pi）或經過 NAT 的那一側看不到真實位址，
  * 由另一側的紀錄補上。</li>
+ * <li>Besu 節點目錄：節點回報時帶上 enode，accounting server 在回覆裡附上「其他 Besu 的 enode 名單」，
+ * 節點寫進 static-nodes.json 並經本機 ADMIN API 即時補連線，與網路架構無關（見 {@link BesuPeers}）。</li>
  * </ul>
- * 節點回報沒有簽章，只用來顯示，不影響任何授權。Validator 名單與出塊者來自鏈本身。
+ * 節點回報沒有簽章，只用來顯示與交換 enode（enode 由 Besu 建立連線時的公鑰驗證把關），不影響任何授權。
+ * Validator 名單與出塊者來自鏈本身。
  */
 public final class BesuStatus {
 
@@ -289,6 +292,10 @@ public final class BesuStatus {
                 .put("rpcUrl", url)
                 .put("local", isLocal(url))
                 .put("reportedAt", System.currentTimeMillis());
+        JSONObject peerSync = BesuPeers.lastResult();
+        if (peerSync != null) {
+            r.put("peerSync", peerSync);
+        }
         if (url.isBlank()) {
             return r.put("ok", false).put("error", "env.json 沒有設定 Blockchain.rpcURL");
         }
@@ -316,6 +323,7 @@ public final class BesuStatus {
                 r.put("clientVersion", v);
             }
             if (res.get(4) instanceof String enode) {
+                r.put("enode", enode);
                 r.put("address", enodeAddress(enode));
                 r.put("peerLinks", peerLinks(enodePort(enode)));
             }
@@ -453,15 +461,19 @@ public final class BesuStatus {
     private static volatile String lastDelivery = "";
 
     private static void reportOnce() {
+        String acct = null;
         try {
             JSONObject report = probeLocal();
             NodeStatusRegistry registry = NodeStatusRegistry.get();
             if (registry.isEnabled()) {
                 String err = accept(report, HiBANetwork.LOCAL_IP);
                 logDelivery(err == null ? 200 : 400, err == null ? "" : err);
+                if (err == null) {
+                    applyDirectory(report, peerDirectoryFor(report.optString("name")));
+                }
                 return;
             }
-            String acct = AcctRole.knownAcct();
+            acct = AcctRole.knownAcct();
             if (acct == null) {
                 acct = AcctRole.currentAcct();
             }
@@ -479,9 +491,29 @@ public final class BesuStatus {
                     .build();
             HttpResponse<String> response = CLIENT.send(request, HttpResponse.BodyHandlers.ofString());
             logDelivery(response.statusCode(), response.body());
+            if (response.statusCode() == 200) {
+                // 新版 accounting server 在回覆裡附上 Besu 節點目錄；舊版沒有就不動
+                applyDirectory(report, new JSONObject(response.body()).optJSONArray("peers"));
+            }
         } catch (Exception e) {
-            logger.atDebug().log("Besu status not delivered: {}", e.getMessage());
+            // 送不出去也要看得到（結果有變才記錄）：例如找不到目前的 accounting server、送到離線的設定位址
+            String why = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+            logDelivery(0, (acct == null ? "" : acct + ": ") + why);
         }
+    }
+
+    private static void applyDirectory(JSONObject report, JSONArray peers) {
+        try {
+            BesuPeers.apply(peers, report.optString("enode", ""), report.optBoolean("local"), chainConfig());
+        } catch (RuntimeException e) {
+            logger.atWarn().log("Besu peer directory not applied: {}", e.getMessage());
+        }
+    }
+
+    /** accounting server：給 name 這台的 Besu 節點目錄（見 {@link BesuPeers}） */
+    public static JSONArray peerDirectoryFor(String name) {
+        return BesuPeers.directory(REPORTS.values(), validators, NodeStatusRegistry.get()::isKnownNode,
+                name == null ? "" : name.trim());
     }
 
     private static void logDelivery(int status, String detail) {
@@ -490,6 +522,8 @@ public final class BesuStatus {
             lastDelivery = summary;
             if (status == 200) {
                 logger.atInfo().log("Besu status report accepted by accounting server");
+            } else if (status == 0) {
+                logger.atWarn().log("Besu status report not delivered ({})", detail);
             } else {
                 logger.atWarn().log("Besu status report rejected ({}): {}", status, detail);
             }
@@ -532,6 +566,18 @@ public final class BesuStatus {
                 .put("latestHash", hexOrEmpty(body.optString("latestHash", ""), 66))
                 .put("genesisHash", hexOrEmpty(body.optString("genesisHash", ""), 66))
                 .put("receivedAt", System.currentTimeMillis());
+        String enode = BesuPeers.normalize(body.optString("enode", ""));
+        r.put("enode", enode == null ? "" : enode);
+        JSONObject sync = body.optJSONObject("peerSync");
+        if (sync != null) {
+            r.put("peerSync", new JSONObject()
+                    .put("entries", sync.optInt("entries", -1))
+                    .put("file", limit(sync.optString("file", ""), 120))
+                    .put("admin", limit(sync.optString("admin", ""), 120))
+                    .put("connected", sync.optInt("connected", -1))
+                    .put("added", sync.optInt("added", -1))
+                    .put("at", sync.optLong("at", 0)));
+        }
         JSONArray links = new JSONArray();
         JSONArray given = body.optJSONArray("peerLinks");
         for (int i = 0; given != null && i < given.length() && links.length() < MAX_LINKS; i++) {

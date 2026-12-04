@@ -342,14 +342,18 @@ public final class NodeStatusHttp {
             return;
         }
         String err;
+        JSONObject body = null;
         try {
-            err = BesuStatus.accept(new JSONObject(request.content().toString(StandardCharsets.UTF_8)), remoteIp(ctx));
+            body = new JSONObject(request.content().toString(StandardCharsets.UTF_8));
+            err = BesuStatus.accept(body, remoteIp(ctx));
         } catch (JSONException e) {
             err = "內容不是 JSON";
         }
         if (err == null) {
+            // 回覆附上 Besu 節點目錄：其他 Besu 的 enode（見 BesuPeers）
             send(ctx, HttpResponseStatus.OK, "application/json; charset=UTF-8",
-                    new JSONObject().put("ok", true).toString().getBytes(StandardCharsets.UTF_8));
+                    new JSONObject().put("ok", true).put("peers", BesuStatus.peerDirectoryFor(body.optString("name")))
+                            .toString().getBytes(StandardCharsets.UTF_8));
         } else {
             sendError(ctx, HttpResponseStatus.BAD_REQUEST, err);
         }
