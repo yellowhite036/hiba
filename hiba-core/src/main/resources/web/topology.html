@@ -1,0 +1,885 @@
+<!doctype html>
+<html lang="zh-Hant" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HiBA 區塊鏈拓撲</title>
+<style>
+  :root, :root[data-theme="dark"] {
+    --bg: #0b101b; --surface: #131b2c; --elev: #192338; --card: #111827; --line: #1e293b; --line2: #334155;
+    --text: #f1f5f9; --text2: #cbd5e1; --muted: #94a3b8; --faint: #64748b;
+    --blue: #3b82f6; --blue-t: #93c5fd; --blue-bg: rgba(59,130,246,.15);
+    --ok: #10b981; --ok-t: #6ee7b7; --ok-bg: rgba(16,185,129,.13);
+    --warn: #f59e0b; --warn-t: #fcd34d; --warn-bg: rgba(245,158,11,.14);
+    --bad: #ef4444; --bad-t: #fca5a5; --bad-bg: rgba(239,68,68,.14);
+    --cyan: #22d3ee; --grid: rgba(148,163,184,.12); --shadow: 0 10px 30px rgba(0,0,0,.35);
+    color-scheme: dark;
+  }
+  :root[data-theme="light"] {
+    --bg: #f4f6fb; --surface: #ffffff; --elev: #f1f5f9; --card: #ffffff; --line: #e2e8f0; --line2: #cbd5e1;
+    --text: #0f172a; --text2: #334155; --muted: #475569; --faint: #94a3b8;
+    --blue: #2563eb; --blue-t: #1d4ed8; --blue-bg: rgba(37,99,235,.10);
+    --ok: #059669; --ok-t: #047857; --ok-bg: rgba(5,150,105,.10);
+    --warn: #d97706; --warn-t: #b45309; --warn-bg: rgba(217,119,6,.12);
+    --bad: #dc2626; --bad-t: #b91c1c; --bad-bg: rgba(220,38,38,.10);
+    --cyan: #0891b2; --grid: rgba(71,85,105,.14); --shadow: 0 8px 22px rgba(15,23,42,.10);
+    color-scheme: light;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body { background: var(--bg); color: var(--text); font: 14px/1.45 "Segoe UI", -apple-system, "Microsoft JhengHei", "PingFang TC", "Noto Sans TC", sans-serif; min-height: 100vh; display: flex; flex-direction: column; }
+  .mono { font-family: "Cascadia Mono", Consolas, "SFMono-Regular", Menlo, monospace; }
+  button { font: inherit; color: inherit; }
+  a { color: var(--blue-t); }
+  .i { width: 14px; height: 14px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; vertical-align: -2px; }
+  :focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+
+  /* ===== header ===== */
+  header.top { position: sticky; top: 0; z-index: 30; background: color-mix(in srgb, var(--bg) 94%, transparent); backdrop-filter: blur(8px); border-bottom: 1px solid var(--line); padding: 12px 16px; }
+  .wrap { max-width: 1600px; margin: 0 auto; width: 100%; }
+  .row1 { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .logo { width: 34px; height: 34px; border-radius: 9px; background: var(--blue-bg); border: 1px solid color-mix(in srgb, var(--blue) 45%, transparent); color: var(--blue-t); display: grid; place-items: center; }
+  .logo .i { width: 18px; height: 18px; }
+  h1 { margin: 0; font-size: 17px; font-weight: 700; letter-spacing: -.01em; white-space: nowrap; }
+  .live { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); white-space: nowrap; }
+  .live-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); animation: pulse 2s infinite; }
+  .live-dot.off { background: var(--bad); animation: none; }
+  @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(16,185,129,.7); } 70% { box-shadow: 0 0 0 7px rgba(16,185,129,0); } 100% { box-shadow: 0 0 0 0 rgba(16,185,129,0); } }
+  .pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 500; border: 1px solid; white-space: nowrap; }
+  .pill .d { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+  .p-ok { color: var(--ok-t); background: var(--ok-bg); border-color: color-mix(in srgb, var(--ok) 35%, transparent); }
+  .p-warn { color: var(--warn-t); background: var(--warn-bg); border-color: color-mix(in srgb, var(--warn) 40%, transparent); }
+  .p-bad { color: var(--bad-t); background: var(--bad-bg); border-color: color-mix(in srgb, var(--bad) 40%, transparent); }
+  .p-plain { color: var(--text2); background: var(--elev); border-color: var(--line2); }
+  .seg { display: inline-flex; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 4px; gap: 4px; }
+  .seg button { border: 0; background: transparent; color: var(--muted); padding: 6px 12px; border-radius: 8px; font-size: 13px; font-weight: 500; cursor: pointer; white-space: nowrap; min-height: 32px; }
+  .seg button:hover { color: var(--text); background: color-mix(in srgb, var(--text) 6%, transparent); }
+  .seg button[aria-selected="true"] { background: var(--blue); color: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.25); }
+  .acts { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .btn { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; min-height: 32px; border-radius: 8px; font-size: 12.5px; font-weight: 600; border: 1px solid var(--line2); background: var(--surface); color: var(--text2); cursor: pointer; text-decoration: none; white-space: nowrap; }
+  .btn:hover { background: var(--elev); color: var(--text); }
+  .btn.primary { background: var(--blue-bg); color: var(--blue-t); border-color: color-mix(in srgb, var(--blue) 45%, transparent); }
+  .btn.primary:hover { background: color-mix(in srgb, var(--blue) 25%, transparent); }
+  .btn[disabled] { opacity: .45; cursor: default; }
+  .btn[aria-current="page"] { background: var(--elev); color: var(--text); border-color: var(--blue); }
+  nav.pages { display: flex; gap: 6px; flex-wrap: wrap; }
+  .kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-top: 12px; }
+  .kpi { background: color-mix(in srgb, var(--surface) 92%, transparent); border: 1px solid var(--line); border-radius: 12px; padding: 8px 14px; display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+  .kpi .k { font-size: 12px; color: var(--muted); white-space: nowrap; }
+  .kpi .v { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .kpi .v small { font-weight: 400; font-size: 12.5px; }
+  .t-ok { color: var(--ok-t); } .t-warn { color: var(--warn-t); } .t-bad { color: var(--bad-t); } .t-blue { color: var(--blue-t); } .t-muted { color: var(--muted); } .t-faint { color: var(--faint); }
+
+  /* ===== workspace ===== */
+  main.work { flex: 1; display: flex; gap: 16px; padding: 16px; min-height: 0; }
+  .panel { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; overflow: hidden; display: flex; flex-direction: column; }
+  .canvas-card { flex: 1; min-width: 0; min-height: 560px; }
+  .bar { padding: 10px 16px; border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--elev) 50%, transparent); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+  .bar h2 { margin: 0; font-size: 14px; font-weight: 600; }
+  .tag { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 6px; font-size: 12px; border: 1px solid; white-space: nowrap; }
+  .tag-blue { color: var(--blue-t); background: var(--blue-bg); border-color: color-mix(in srgb, var(--blue) 30%, transparent); }
+  .tag-amber { color: var(--warn-t); background: var(--warn-bg); border-color: color-mix(in srgb, var(--warn) 40%, transparent); }
+  .legend { display: flex; align-items: center; gap: 12px; color: var(--muted); font-size: 12px; flex-wrap: wrap; }
+  .legend span { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+  .legend i { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+  .chk { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; color: var(--cyan); background: color-mix(in srgb, var(--cyan) 10%, transparent); border: 1px solid color-mix(in srgb, var(--cyan) 30%, transparent); padding: 3px 10px; border-radius: 8px; font-size: 12px; user-select: none; white-space: nowrap; }
+  .chk input { accent-color: var(--cyan); margin: 0; }
+  .banner { display: none; padding: 8px 16px; border-bottom: 1px solid; font-size: 12.5px; align-items: center; justify-content: space-between; gap: 10px; }
+  .banner.show { display: flex; }
+  .banner.amber { background: var(--warn-bg); border-color: color-mix(in srgb, var(--warn) 40%, transparent); color: var(--warn-t); }
+  .banner.red { background: var(--bad-bg); border-color: color-mix(in srgb, var(--bad) 40%, transparent); color: var(--bad-t); }
+  .banner b.lbl { background: var(--warn); color: #111; padding: 1px 6px; border-radius: 4px; margin-right: 6px; white-space: nowrap; }
+  .banner.red b.lbl { background: var(--bad); color: #fff; }
+  .linkbtn { background: none; border: 0; color: inherit; text-decoration: underline; cursor: pointer; white-space: nowrap; padding: 0; font-size: 12.5px; }
+  .canvas { position: relative; flex: 1; overflow: auto; padding: 20px; background-image: radial-gradient(var(--grid) 1px, transparent 1px); background-size: 22px 22px; }
+  .stage { position: relative; min-width: 100%; width: max-content; }
+  .stage svg { position: absolute; left: 0; top: 0; pointer-events: none; z-index: 0; overflow: visible; }
+  #layer { position: relative; z-index: 1; }
+  .edge-flow { animation: flow 1.2s linear infinite; }
+  @keyframes flow { to { stroke-dashoffset: -28; } }
+  .empty { color: var(--muted); padding: 40px; text-align: center; }
+
+  /* ===== node card ===== */
+  .card { position: relative; width: 232px; padding: 11px 12px; border-radius: 12px; border: 1px solid color-mix(in srgb, var(--line2) 80%, transparent); background: color-mix(in srgb, var(--card) 96%, transparent); cursor: pointer; user-select: none; text-align: left; box-shadow: var(--shadow); transition: transform .18s ease, border-color .18s ease, box-shadow .18s ease, opacity .2s ease; }
+  .card:hover { transform: translateY(-2px); border-color: var(--faint); }
+  .card.compact { width: 218px; padding: 9px 10px; }
+  .card.sel { border-color: var(--blue); box-shadow: 0 0 0 3px color-mix(in srgb, var(--blue) 35%, transparent), var(--shadow); }
+  .card.prop:not(.sel) { border-color: color-mix(in srgb, var(--blue) 90%, transparent); animation: glow 2.4s ease-in-out infinite; }
+  @keyframes glow { 0%,100% { box-shadow: 0 0 0 1px rgba(59,130,246,.55), 0 0 18px rgba(59,130,246,.28); } 50% { box-shadow: 0 0 0 2px rgba(96,165,250,.85), 0 0 26px rgba(59,130,246,.45); } }
+  .card.is-bad { border-color: color-mix(in srgb, var(--bad) 75%, transparent); background: color-mix(in srgb, var(--bad) 7%, var(--card)); }
+  .card.dim { opacity: .28; filter: grayscale(40%); }
+  .c-r { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .c-name { display: flex; align-items: center; gap: 6px; min-width: 0; font-weight: 600; font-size: 12.5px; white-space: nowrap; }
+  .c-name span { overflow: hidden; text-overflow: ellipsis; }
+  .sd { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--faint); }
+  .sd.ok { background: var(--ok); } .sd.warn { background: var(--warn); } .sd.bad { background: var(--bad); animation: blink 1.2s infinite; } .sd.muted { background: var(--faint); }
+  @keyframes blink { 50% { opacity: .35; } }
+  .gb { display: inline-flex; gap: 3px; flex: none; }
+  .gl { width: 20px; height: 20px; border-radius: 50%; display: inline-grid; place-items: center; font-size: 10px; font-weight: 700; border: 1px solid color-mix(in srgb, var(--gc) 45%, transparent); color: var(--gc); background: color-mix(in srgb, var(--gc) 18%, transparent); }
+  .htag { font-size: 10px; padding: 1px 5px; border-radius: 4px; border: 1px solid color-mix(in srgb, var(--cyan) 35%, transparent); color: var(--cyan); background: color-mix(in srgb, var(--cyan) 10%, transparent); white-space: nowrap; }
+  .c-ip { font-size: 11px; margin: 3px 0 8px; }
+  .c-ip .mono { color: var(--muted); }
+  .c-role { font-weight: 500; white-space: nowrap; }
+  .c-met { font-size: 11px; color: var(--text2); margin-bottom: 8px; }
+  .c-met .mono { white-space: nowrap; }
+  .c-alert { margin: -2px 0 8px; padding: 3px 8px; border-radius: 6px; font-size: 10.5px; font-weight: 500; border: 1px solid; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .c-alert.bad { color: var(--bad-t); background: var(--bad-bg); border-color: color-mix(in srgb, var(--bad) 40%, transparent); }
+  .c-alert.warn { color: var(--warn-t); background: var(--warn-bg); border-color: color-mix(in srgb, var(--warn) 40%, transparent); }
+  .c-foot { padding-top: 8px; border-top: 1px solid var(--line); min-height: 29px; }
+  .wal { font-size: 10.5px; white-space: nowrap; display: inline-flex; align-items: center; gap: 3px; }
+  .wal .i { width: 11px; height: 11px; }
+  .cb { display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px; border-radius: 5px; font-size: 10.5px; font-weight: 600; white-space: nowrap; border: 1px solid transparent; }
+  .cb .i { width: 11px; height: 11px; }
+  .cb.proposer { background: var(--blue); color: #fff; }
+  .cb.signed { background: var(--ok-bg); color: var(--ok-t); border-color: color-mix(in srgb, var(--ok) 30%, transparent); }
+  .cb.missed, .cb.sync, .cb.unknown, .cb.none { background: color-mix(in srgb, var(--faint) 18%, transparent); color: var(--muted); border-color: color-mix(in srgb, var(--faint) 30%, transparent); font-weight: 500; }
+  .share { display: inline-flex; align-items: center; gap: 6px; flex: none; }
+  .share .trk { width: 44px; height: 6px; border-radius: 3px; background: color-mix(in srgb, var(--faint) 25%, transparent); overflow: hidden; }
+  .share .trk i { display: block; height: 100%; border-radius: 3px; }
+  .share span { font-size: 10px; color: var(--muted); }
+
+  /* ===== broker tree ===== */
+  .tree { display: flex; flex-direction: column; align-items: center; gap: 30px; padding: 4px 8px 10px; }
+  .tcol { display: flex; flex-direction: column; align-items: center; gap: 36px; }
+  .trow { display: flex; align-items: flex-start; justify-content: center; gap: 26px; }
+  .gbox { position: relative; border: 1px dashed color-mix(in srgb, var(--gc) 50%, transparent); background: color-mix(in srgb, var(--gc) 4%, transparent); border-radius: 18px; padding: 30px 22px 22px; }
+  .glabel { position: absolute; top: -11px; left: 18px; padding: 1px 10px; border-radius: 999px; font-size: 11px; font-weight: 600; background: var(--surface); color: var(--gc); border: 1px solid color-mix(in srgb, var(--gc) 45%, transparent); white-space: nowrap; }
+  .others { display: flex; flex-direction: column; align-items: center; gap: 10px; padding-top: 6px; }
+  .others h3 { margin: 0; font-size: 12px; color: var(--muted); font-weight: 600; }
+
+  /* ===== physical ===== */
+  .phys { display: flex; flex-direction: column; align-items: center; gap: 34px; padding: 4px 8px 10px; }
+  .subnet { width: 100%; max-width: 800px; min-width: 520px; border: 1px solid color-mix(in srgb, var(--gc) 45%, transparent); background: color-mix(in srgb, var(--surface) 85%, transparent); border-radius: 16px; padding: 16px 18px 18px; }
+  .sn-h { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-bottom: 10px; margin-bottom: 14px; border-bottom: 1px solid var(--line); font-size: 12px; }
+  .sn-key { padding: 2px 8px; border-radius: 6px; font-weight: 700; font-size: 12px; color: var(--gc); background: color-mix(in srgb, var(--gc) 18%, transparent); border: 1px solid color-mix(in srgb, var(--gc) 32%, transparent); }
+  .sgrid { display: flex; flex-wrap: wrap; justify-content: center; gap: 16px; }
+  .router { position: relative; z-index: 2; padding: 7px 16px; border-radius: 999px; background: var(--elev); border: 1px solid color-mix(in srgb, var(--cyan) 50%, transparent); box-shadow: 0 0 20px color-mix(in srgb, var(--cyan) 18%, transparent); color: var(--cyan); font-size: 12px; font-weight: 600; display: inline-flex; gap: 8px; align-items: center; white-space: nowrap; }
+
+  /* ===== p2p ===== */
+  .p2p { position: relative; }
+  .p2p .pos { position: absolute; transform: translate(-50%, -50%); }
+  .p2p .obs-h { position: absolute; left: 8px; top: 0; font-size: 11px; color: var(--muted); font-weight: 600; letter-spacing: .02em; }
+
+  /* ===== inspector ===== */
+  aside.insp { width: 30%; min-width: 330px; max-width: 400px; }
+  .insp-body { padding: 16px; overflow-y: auto; flex: 1; display: flex; flex-direction: column; gap: 18px; font-size: 12.5px; }
+  .sec-h { font-size: 11px; font-weight: 700; letter-spacing: .06em; color: var(--muted); margin-bottom: 8px; display: flex; align-items: center; gap: 6px; }
+  .sec-h i { width: 6px; height: 6px; border-radius: 50%; }
+  .sec { background: color-mix(in srgb, var(--bg) 60%, transparent); border: 1px solid var(--line); border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 9px; }
+  .kv { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+  .kv > span:first-child { color: var(--muted); flex: none; }
+  .kv > :last-child { text-align: right; min-width: 0; overflow-wrap: anywhere; }
+  .sep { border-top: 1px solid var(--line); padding-top: 9px; }
+  .copy { font-family: "Cascadia Mono", Consolas, monospace; font-size: 11.5px; color: var(--blue-t); background: var(--elev); border: 1px solid var(--line2); border-radius: 6px; padding: 2px 7px; cursor: pointer; max-width: 210px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .copy:hover { border-color: var(--blue); }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .chip { padding: 4px 9px; border-radius: 8px; font-size: 12px; font-weight: 500; background: var(--elev); border: 1px solid var(--line2); cursor: pointer; color: var(--text2); }
+  .chip:hover { border-color: var(--blue); color: var(--blue-t); }
+  .hint { margin-top: 2px; padding: 8px; border-radius: 8px; font-size: 11.5px; }
+  .hint.warn { background: var(--warn-bg); border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent); color: var(--warn-t); }
+  .hint.plain { background: var(--elev); border: 1px solid var(--line2); color: var(--muted); }
+  .lnk { background: none; border: 0; color: var(--blue-t); cursor: pointer; padding: 0; font-size: 12.5px; }
+  .lnk:hover { text-decoration: underline; }
+
+  /* ===== block strip ===== */
+  .strip-wrap { padding: 0 16px 16px; }
+  .strip-card { padding: 12px 14px; }
+  .strip-h { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+  .strip-h h3 { margin: 0; font-size: 13.5px; font-weight: 600; }
+  .strip { display: flex; gap: 8px; overflow-x: auto; padding: 3px 3px 6px; }
+  .blk { flex: none; width: 112px; text-align: left; border-radius: 12px; border: 1px solid var(--line); background: color-mix(in srgb, var(--bg) 70%, transparent); padding: 8px; cursor: pointer; transition: border-color .15s; }
+  .blk:hover { border-color: var(--faint); }
+  .blk.tx { background: var(--elev); border-color: color-mix(in srgb, var(--line2) 90%, transparent); }
+  .blk.r { background: var(--warn-bg); border-color: color-mix(in srgb, var(--warn) 60%, transparent); }
+  .blk.sel { border-color: var(--blue); box-shadow: 0 0 0 2px var(--blue); }
+  .blk.r.sel { border-color: var(--warn); box-shadow: 0 0 0 2px color-mix(in srgb, var(--warn) 70%, transparent); }
+  .blk .r1, .blk .r3 { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
+  .blk .r1 b { font-size: 12px; }
+  .blk .r1 span { font-size: 10px; color: var(--muted); }
+  .blk .rb { padding: 0 5px; border-radius: 4px; font-size: 9.5px; font-weight: 700; background: var(--warn); color: #111 !important; }
+  .blk .r2 { display: flex; align-items: center; gap: 5px; font-size: 10.5px; color: var(--text2); margin: 4px 0 6px; white-space: nowrap; overflow: hidden; }
+  .blk .r2 i { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+  .blk .r3 { font-size: 10px; color: var(--faint); }
+  .blk .txb { padding: 0 5px; border-radius: 4px; background: var(--blue-bg); color: var(--blue-t); font-weight: 600; }
+  .rbtn { padding: 4px 10px; border-radius: 999px; font-size: 12px; cursor: pointer; border: 1px solid var(--line2); background: var(--elev); color: var(--text2); white-space: nowrap; }
+  .rbtn.amber { background: var(--warn-bg); color: var(--warn-t); border-color: color-mix(in srgb, var(--warn) 40%, transparent); }
+
+  .toast { position: fixed; right: 20px; bottom: 20px; z-index: 50; background: var(--card); color: var(--text); border: 1px solid color-mix(in srgb, var(--ok) 40%, transparent); padding: 10px 16px; border-radius: 12px; box-shadow: var(--shadow); font-size: 12.5px; opacity: 0; transform: translateY(10px); transition: all .2s; pointer-events: none; max-width: min(460px, calc(100vw - 40px)); }
+  .toast.show { opacity: 1; transform: none; }
+
+  @media (max-width: 1100px) {
+    header.top { position: static; }
+    main.work { flex-direction: column; }
+    aside.insp { width: 100%; max-width: none; min-width: 0; }
+    .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  @media (max-width: 640px) {
+    header.top, main.work { padding-left: 16px; padding-right: 16px; }
+    .kpis { grid-template-columns: 1fr; }
+    .legend { display: none; }
+  }
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-cube" viewBox="0 0 24 24"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></symbol>
+  <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="M10.8 12.2L20 3M16 7l3 3M14 9l2 2"/></symbol>
+  <symbol id="i-crown" viewBox="0 0 24 24"><path d="M3 7l4.5 4L12 5l4.5 6L21 7l-2 11H5L3 7z"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+  <symbol id="i-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4.5v15l12-7.5-12-7.5z"/></symbol>
+  <symbol id="i-swap" viewBox="0 0 24 24"><path d="M7 7h13l-4-4M17 17H4l4 4"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3l10 18H2L12 3z"/><path d="M12 10v5M12 18h.01"/></symbol>
+</svg>
+
+<header class="top">
+  <div class="wrap">
+    <div class="row1">
+      <div class="acts">
+        <div class="brand">
+          <div class="logo"><svg class="i"><use href="#i-cube"/></svg></div>
+          <div>
+            <h1>HiBA 區塊鏈拓撲</h1>
+            <div class="live"><span class="live-dot" id="live-dot"></span><span id="live-text">讀取中…</span></div>
+          </div>
+        </div>
+        <span class="pill p-plain" id="baseline"><span class="d"></span><span>—</span></span>
+      </div>
+      <div class="seg" role="tablist" aria-label="檢視方式">
+        <button role="tab" data-view="broker">Broker 階層 + 鏈狀態</button>
+        <button role="tab" data-view="physical">實體網段 + 鏈狀態</button>
+        <button role="tab" data-view="p2p">P2P 共識拓撲（QBFT）</button>
+      </div>
+      <div class="acts">
+        <button class="btn primary" id="btn-replay" title="依區塊裡的 committed seals，沿實際的 P2P 連線畫出提案與簽章"><svg class="i"><use href="#i-play"/></svg><span>播放共識</span></button>
+        <button class="btn" id="btn-theme" title="切換深色／淺色"><svg class="i"><use href="#i-moon"/></svg></button>
+        <nav class="pages" aria-label="頁面">
+          <a class="btn" href="/nodes">節點拓撲</a>
+          <a class="btn" href="/topology" aria-current="page">區塊鏈拓撲</a>
+          <a class="btn" href="/chain">區塊鏈紀錄</a>
+          <a class="btn" href="/besu">區塊鏈狀態</a>
+        </nav>
+      </div>
+    </div>
+    <div class="kpis">
+      <div class="kpi"><span class="k">最新區塊</span><span class="v" id="k-latest">–</span></div>
+      <div class="kpi"><span class="k">Validator</span><span class="v" id="k-val">–</span></div>
+      <div class="kpi"><span class="k">選中區塊簽章</span><span class="v" id="k-sigs">–</span></div>
+      <div class="kpi"><span class="k">空區塊間隔</span><span class="v" id="k-empty">–</span></div>
+    </div>
+  </div>
+</header>
+
+<main class="work wrap">
+  <section class="panel canvas-card" aria-label="拓撲">
+    <div class="bar">
+      <div class="acts">
+        <h2 id="view-title">—</h2>
+        <span class="tag tag-blue mono" id="block-badge">—</span>
+      </div>
+      <div class="acts">
+        <label class="chk" id="overlay-wrap"><input type="checkbox" id="chk-overlay"><span>顯示 P2P 連線</span></label>
+        <div class="legend">
+          <span><i style="background:var(--blue)"></i>出塊者</span>
+          <span><i style="background:var(--ok)"></i>簽章已收錄</span>
+          <span><i style="background:var(--faint)"></i>未收錄／只同步</span>
+          <span><i style="background:var(--warn)"></i>待處理／異常</span>
+        </div>
+      </div>
+    </div>
+    <div class="banner red" id="err-banner"></div>
+    <div class="banner amber" id="round-banner"></div>
+    <div class="canvas" id="canvas">
+      <div class="stage" id="stage">
+        <svg id="svg"><g id="g-edges"></g><g id="g-packets"></g></svg>
+        <div id="layer"><div class="empty">讀取中…</div></div>
+      </div>
+    </div>
+  </section>
+
+  <aside class="panel insp" aria-label="節點詳細">
+    <div class="bar"><h2>節點詳細</h2><span class="pill p-plain" id="insp-role">—</span></div>
+    <div class="insp-body" id="insp"></div>
+  </aside>
+</main>
+
+<section class="strip-wrap wrap" aria-label="區塊時間軸">
+  <div class="panel strip-card">
+    <div class="strip-h">
+      <div class="acts"><h3>區塊時間軸 · 點一個區塊，拓撲改顯示那個區塊的出塊者與簽章</h3><span class="t-muted mono" id="strip-range"></span></div>
+      <div class="acts" id="strip-btns"></div>
+    </div>
+    <div class="strip" id="strip"></div>
+  </div>
+</section>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const ico = (n) => `<svg class="i" aria-hidden="true"><use href="#i-${n}"/></svg>`;
+const GROUP_COLORS = ["#a855f7", "#f59e0b", "#14b8a6", "#ec4899", "#0ea5e9", "#84cc16"];
+const VAL_COLORS = ["#f43f5e", "#3b82f6", "#10b981", "#f59e0b", "#a855f7", "#06b6d4", "#84cc16", "#ec4899"];
+const VIEWS = { broker: "Broker 階層 + 鏈狀態", physical: "實體網段 + 鏈狀態", p2p: "P2P 共識拓撲（QBFT）· 滑過節點只亮它的連線" };
+const letter = (i) => String.fromCharCode(65 + (i % 26));
+const shortName = (n) => String(n).replace(/^NewNode-/, "N-");
+const short = (a) => (a && a.length > 14 ? a.slice(0, 8) + "…" + a.slice(-4) : a || "");
+const store = { get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }, set(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* ignore */ } } };
+
+const S = { api: null, besu: null, M: null, view: "broker", sel: null, block: null, overlay: false, hover: null, err: "", besuErr: "", at: 0 };
+S.view = VIEWS[store.get("hiba.topo.view")] ? store.get("hiba.topo.view") : "broker";
+S.overlay = store.get("hiba.topo.overlay") === "1";
+document.documentElement.dataset.theme = store.get("hiba.topo.theme") === "light" ? "light" : "dark";
+
+// ============ 資料模型：/api/nodes（HiBA）＋ /api/besu（鏈） ============
+function build(api, besu) {
+  const E = new Map();
+  const add = (name, o) => { if (!E.has(name)) E.set(name, Object.assign({ name, id: "n" + E.size, peers: [] }, o)); return E.get(name); };
+  const reports = new Map(((besu && besu.nodes) || []).filter((r) => r.local).map((r) => [r.name, r]));
+  const vals = (besu && besu.validators) || [];
+  const valByAddr = new Map(vals.map((v) => [v.address, v]));
+  const acct = api && api.accountingServer;
+  for (const n of (api && api.nodes) || []) {
+    add(n.name, { kind: n.role === "broker" ? "broker" : "node", ip: n.ip || "", online: n.status === "online", broker: n.broker,
+      chain: n.chain, md5: (n.version || {}).md5 || "", current: (n.version || {}).current, lower: n.lowerNodeCount || 0 });
+  }
+  let root = null;
+  if (acct && acct.name) {
+    const self = acct.self || {};
+    const e = E.get(acct.name) || add(acct.name, { kind: "acct", ip: self.ip || "", online: (self.status || "online") === "online",
+      chain: self.chain, md5: (acct.version || {}).md5 || "", current: (acct.version || {}).current });
+    e.isAcct = true; e.acting = !!acct.acting; root = acct.name;
+  }
+  for (const r of reports.values()) if (!E.has(r.name)) add(r.name, { kind: "besu", ip: r.ip || "", online: true });
+  const mapped = new Set();
+  for (const e of E.values()) {
+    e.besu = reports.get(e.name) || null;
+    if (e.besu && !e.ip) e.ip = e.besu.ip || "";
+    e.address = e.besu ? e.besu.address || "" : "";
+    e.val = e.address ? valByAddr.get(e.address) || null : null;
+    e.validator = !!e.val;
+    if (e.validator) mapped.add(e.address);
+  }
+  for (const v of vals) if (!mapped.has(v.address)) {
+    const e = add("Validator " + short(v.address), { kind: "unknown", ip: v.ip || "", online: false });
+    Object.assign(e, { besu: null, address: v.address, val: v, validator: true });
+  }
+  // Broker 階層：accounting server 是根；broker 不存在或成環的節點掛在根下
+  const children = new Map(); const parentOf = new Map();
+  const hiba = [...E.values()].filter((e) => e.kind === "node" || e.kind === "broker" || e.kind === "acct" || e.isAcct);
+  for (const e of hiba) {
+    if (e.name === root) continue;
+    const p = e.broker && E.has(e.broker) && e.broker !== e.name ? e.broker : root;
+    if (p) { parentOf.set(e.name, p); if (!children.has(p)) children.set(p, []); children.get(p).push(e.name); }
+  }
+  if (root) {
+    const reached = new Set([root]); const st = [root];
+    while (st.length) for (const c of children.get(st.pop()) || []) if (!reached.has(c)) { reached.add(c); st.push(c); }
+    for (const e of hiba) if (!reached.has(e.name)) {
+      const old = parentOf.get(e.name); if (old) children.set(old, (children.get(old) || []).filter((x) => x !== e.name));
+      parentOf.set(e.name, root); if (!children.has(root)) children.set(root, []); children.get(root).push(e.name); reached.add(e.name);
+    }
+  }
+  for (const list of children.values()) list.sort();
+  const groups = new Map();
+  const walk = (n) => { for (const c of children.get(n) || []) { if ((children.get(c) || []).length) groups.set(c, groups.size); walk(c); } };
+  if (root) walk(root);
+  const tops = hiba.filter((e) => !parentOf.has(e.name)).map((e) => e.name).sort((a, b) => (a === root ? -1 : b === root ? 1 : a.localeCompare(b)));
+  // P2P 連線
+  const links = ((besu && besu.links) || []).filter((l) => E.has(l.a) && E.has(l.b));
+  for (const l of links) { E.get(l.a).peers.push(l.b); E.get(l.b).peers.push(l.a); }
+  for (const e of E.values()) e.peers.sort();
+  const nameByAddr = new Map();
+  for (const e of E.values()) if (e.validator) nameByAddr.set(e.address, e.name);
+  const valNames = [...E.values()].filter((e) => e.validator).map((e) => e.name).sort();
+  const color = new Map(valNames.map((n, i) => [n, VAL_COLORS[i % VAL_COLORS.length]]));
+  const totalProposed = vals.reduce((s, v) => s + (v.proposed || 0), 0);
+  return { E, root, children, parentOf, groups, tops, links, nameByAddr, valNames, color, totalProposed,
+    blocks: (besu && besu.blocks) || [], latest: besu && besu.latest, besu };
+}
+
+const ent = (name) => S.M && S.M.E.get(name);
+const selBlock = () => {
+  const bl = S.M ? S.M.blocks : [];
+  return (S.block != null && bl.find((b) => b.number === S.block)) || bl[0] || null;
+};
+const memberGroup = (name) => { const p = S.M.parentOf.get(name); return p != null && S.M.groups.has(p) ? S.M.groups.get(p) : null; };
+const subnetOf = (ip) => (/^\d+\.\d+\.\d+\.\d+$/.test(ip || "") ? ip.split(".").slice(0, 3).join(".") + ".0/24" : "");
+const ipNum = (ip) => (/^\d+\.\d+\.\d+\.\d+$/.test(ip || "") ? ip.split(".").reduce((a, x) => a * 256 + Number(x), 0) : 1e12);
+
+function blockRole(e, b) {
+  if (!e.validator) return e.besu ? "sync" : "none";
+  if (!b) return "none";
+  if (b.miner === e.address) return "proposer";
+  if (!Array.isArray(b.signers)) return "unknown";
+  return b.signers.includes(e.address) ? "signed" : "missed";
+}
+const STATE = {
+  ok: ["ok", "正常"], behind: ["warn", "高度落後"], syncing: ["warn", "同步中"], nopeers: ["bad", "沒有 peers"],
+  down: ["bad", "Besu 沒回應"], stale: ["warn", "回報逾時"], none: ["muted", "沒有回報"],
+};
+function health(e) {
+  if ((e.kind === "node" || e.kind === "broker" || e.isAcct) && !e.online) return ["bad", "HiBA 離線"];
+  if (e.kind === "unknown") return ["warn", "沒有節點回報這個 Validator"];
+  if (!e.besu) return ["muted", "沒有 Besu"];
+  const st = STATE[e.besu.state] || ["muted", e.besu.state || "未知"];
+  if (e.besu.state === "behind" && S.M.latest) return ["warn", `高度落後 ${S.M.latest.number - e.besu.blockNumber} 塊`];
+  return st;
+}
+const WALLET = {
+  bound: ["t-ok", "已綁定", ""], pending: ["t-warn", "待綁定", "節點已回報錢包，還沒綁定：在 Pi 執行 bind_wallets.sh"],
+  mismatch: ["t-bad", "錢包不符", "鏈上綁定的錢包和節點目前使用的不同，上鏈會被拒絕：在 Pi 執行 bind_wallets.sh 改綁"],
+  unbound: ["t-faint", "未綁定", "還沒有綁定錢包，節點也還沒回報"], unsupported: ["t-faint", "合約無錢包", "目前的檔案合約沒有設備錢包功能"],
+  unknown: ["t-faint", "錢包未知", "還沒讀到鏈上的錢包綁定"],
+};
+const walletOf = (c) => (c && c.registered && c.active && c.wallet ? WALLET[c.wallet.status] || WALLET.unknown : null);
+const roleText = (e) => (e.validator ? (e.kind === "unknown" ? "Validator？" : "Validator") : e.besu ? "只同步" : "沒有 Besu");
+const sharePct = (e) => (e.val && S.M.totalProposed ? Math.round((100 * (e.val.proposed || 0)) / S.M.totalProposed) : null);
+
+const CB = {
+  proposer: (b) => `<span class="cb proposer">${ico("crown")}出塊者</span>`,
+  signed: () => `<span class="cb signed">${ico("check")}簽章已收錄</span>`,
+  missed: () => `<span class="cb missed" title="QBFT 收到門檻數的 commit 就出塊，晚到的簽章不會寫進區塊；不代表這台故障">${ico("circle")}未收錄</span>`,
+  unknown: () => `<span class="cb unknown">${ico("circle")}簽章未知</span>`,
+  sync: () => `<span class="cb sync">${ico("eye")}只同步、不簽章</span>`,
+  none: () => `<span class="cb none">不在鏈上</span>`,
+};
+
+function card(name, opt) {
+  opt = opt || {};
+  const e = ent(name); if (!e) return "";
+  const b = selBlock();
+  const role = blockRole(e, b);
+  const [hc, ht] = health(e);
+  const cls = ["card", opt.compact ? "compact" : "", S.sel === name ? "sel" : "", role === "proposer" ? "prop" : "", hc === "bad" ? "is-bad" : ""];
+  if (S.view === "p2p" && S.hover && S.hover !== name && !ent(S.hover).peers.includes(name)) cls.push("dim");
+  const gl = [];
+  const mg = memberGroup(name); const og = S.M.groups.has(name) ? S.M.groups.get(name) : null;
+  if (mg != null) gl.push(mg);
+  if (og != null && og !== mg) gl.push(og);
+  const glHtml = gl.map((g) => `<span class="gl" style="--gc:${GROUP_COLORS[g % GROUP_COLORS.length]}" title="群組 ${letter(g)}">${letter(g)}</span>`).join("");
+  const htag = e.isAcct ? `<span class="htag" title="Accounting server${e.acting ? "（代理中）" : ""}">acct</span>` : e.kind === "broker" ? `<span class="htag" title="HiBA broker">broker</span>` : "";
+  const w = walletOf(e.chain);
+  const pct = sharePct(e);
+  const h = e.besu ? `#${e.besu.blockNumber}` : "—";
+  const alert = hc === "bad" || hc === "warn" ? `<div class="c-alert ${hc}" title="${esc(ht)}">${ico("alert")} ${esc(ht)}</div>` : "";
+  return `<div class="${cls.filter(Boolean).join(" ")}" role="button" tabindex="0" data-name="${esc(name)}" data-id="${e.id}" aria-label="${esc(name)}，${esc(roleText(e))}，${esc(ht)}">
+    <div class="c-r"><div class="c-name"><span class="sd ${hc}"></span><span>${esc(name)}</span></div><div class="gb">${htag}${glHtml}</div></div>
+    <div class="c-r c-ip"><span class="mono">${esc(e.ip || "—")}</span><span class="c-role ${e.validator ? "t-ok" : "t-muted"}">${roleText(e)}</span></div>
+    ${alert}
+    <div class="c-r c-met"><span class="mono">${h}${e.besu ? ` <span class="t-faint">·</span> <span class="t-muted">${e.besu.peers} peers</span>` : ""}</span>
+      ${w ? `<span class="wal ${w[0]}" title="${esc(w[2] || "設備錢包已綁定")}">${ico("key")}${w[1]}</span>` : ""}</div>
+    <div class="c-r c-foot">${CB[role](b)}
+      ${pct != null ? `<span class="share" title="最近 ${S.M.blocks.length} 個區塊中出了 ${e.val.proposed} 個"><span class="trk"><i style="width:${Math.min(100, pct * 2.5)}%;background:${S.M.color.get(name)}"></i></span><span class="mono">${pct}%</span></span>`
+        : `<span class="t-faint mono" style="font-size:10px">${e.md5 ? "v" + esc(e.md5.slice(0, 8)) : ""}</span>`}</div>
+  </div>`;
+}
+
+// ============ 三種檢視 ============
+function brokerHtml() {
+  const M = S.M;
+  const sub = (name) => {
+    const kids = M.children.get(name) || [];
+    const c = card(name);
+    if (!kids.length) return c;
+    const inner = `<div class="tcol">${c}<div class="trow">${kids.map((k) => `<div>${sub(k)}</div>`).join("")}</div></div>`;
+    if (!M.groups.has(name)) return inner;
+    const g = M.groups.get(name);
+    return `<div class="gbox" style="--gc:${GROUP_COLORS[g % GROUP_COLORS.length]}"><span class="glabel">群組 ${letter(g)} · ${esc(name)} 與下層 ${kids.length} 台</span>${inner}</div>`;
+  };
+  const others = [...M.E.values()].filter((e) => e.kind === "besu" || e.kind === "unknown").map((e) => e.name);
+  return `<div class="tree">${M.tops.map((t) => `<div>${sub(t)}</div>`).join("")}
+    ${others.length ? `<div class="others"><h3>不在 HiBA 節點表的 Besu 節點</h3><div class="trow">${others.map((n) => card(n)).join("")}</div></div>` : ""}</div>`;
+}
+
+function subnets() {
+  const M = S.M; const map = new Map();
+  for (const e of M.E.values()) {
+    const k = subnetOf(e.ip) || "沒有 IP";
+    if (!map.has(k)) map.set(k, []);
+    map.get(k).push(e.name);
+  }
+  const rootNet = M.root ? subnetOf(ent(M.root).ip) : "";
+  const keys = [...map.keys()].sort((a, b) => (a === rootNet ? -1 : b === rootNet ? 1 : (a === "沒有 IP") - (b === "沒有 IP") || ipNum(a.replace(".0/24", ".0")) - ipNum(b.replace(".0/24", ".0"))));
+  for (const k of keys) map.get(k).sort((a, b) => (a === M.root ? -1 : b === M.root ? 1 : ipNum(ent(a).ip) - ipNum(ent(b).ip)));
+  return keys.map((k) => ({ key: k, names: map.get(k) }));
+}
+
+function physicalHtml() {
+  const nets = subnets();
+  const netOf = new Map(); nets.forEach((n, i) => n.names.forEach((x) => netOf.set(x, i)));
+  let html = `<div class="phys">`;
+  nets.forEach((net, i) => {
+    if (i > 0) {
+      const cross = S.M.links.filter((l) => { const a = netOf.get(l.a), b = netOf.get(l.b); return (a === i && b < i) || (b === i && a < i); }).length;
+      html += `<div class="router" id="rt-${i}">${ico("swap")}跨網段（經路由器）· P2P 連線 ${cross} 條</div>`;
+    }
+    const es = net.names.map(ent);
+    const vals = es.filter((e) => e.validator).length;
+    const hiba = es.filter((e) => e.kind !== "besu" && e.kind !== "unknown");
+    const on = hiba.filter((e) => e.online).length;
+    html += `<div class="subnet" id="sn-${i}" style="--gc:${GROUP_COLORS[i % GROUP_COLORS.length]}">
+      <div class="sn-h"><div class="acts"><span class="sn-key mono">${esc(net.key)}</span><span class="t-muted">${es.length} 台 · ${vals} 台 Validator</span></div>
+        ${hiba.length ? `<span class="${on === hiba.length ? "t-ok" : "t-warn"}">HiBA ${on}/${hiba.length} 在線</span>` : ""}</div>
+      <div class="sgrid">${net.names.map((n) => card(n)).join("")}</div></div>`;
+  });
+  return html + `</div>`;
+}
+
+function p2pHtml() {
+  const M = S.M;
+  const W = Math.max(820, $("canvas").clientWidth - 40);
+  const order = (a, b) => ipNum(ent(a).ip) - ipNum(ent(b).ip) || a.localeCompare(b);
+  const vals = [...M.E.values()].filter((e) => e.validator).map((e) => e.name).sort(order);
+  const obs = [...M.E.values()].filter((e) => !e.validator && e.besu).map((e) => e.name).sort(order);
+  const CH = 150, CW = 218;
+  const left = obs.length ? 250 : 0;
+  const ry = vals.length > 2 ? 190 : 0;
+  const cy = ry + CH / 2 + 14;
+  const H = Math.max(cy + ry + CH / 2 + 14, obs.length * (CH + 18) + 30);
+  const cx = left + (W - left) / 2;
+  const rx = vals.length > 1 ? Math.max(150, (W - left) / 2 - CW / 2 - 12) : 0;
+  let html = `<div class="p2p" style="width:${W}px;height:${H}px">`;
+  if (obs.length) {
+    const linked = new Set(obs.flatMap((o) => ent(o).peers));
+    html += `<div class="obs-h">只同步的節點（連到 ${[...linked].filter((n) => !obs.includes(n)).length} 台）</div>`;
+    obs.forEach((n, i) => { html += `<div class="pos" style="left:${8 + CW / 2}px;top:${30 + CH / 2 + i * (CH + 18)}px">${card(n, { compact: true })}</div>`; });
+  }
+  vals.forEach((n, i) => {
+    const a = (-90 + (360 * i) / vals.length) * (Math.PI / 180);
+    const x = vals.length === 1 ? cx : cx + rx * Math.cos(a);
+    const y = vals.length === 1 ? H / 2 : cy + (vals.length === 2 ? 0 : ry * Math.sin(a));
+    html += `<div class="pos" style="left:${x}px;top:${y}px">${card(n, { compact: true })}</div>`;
+  });
+  if (!vals.length && !obs.length) html += `<div class="empty">沒有 Besu 回報（accounting server 還沒換版，或 /api/besu 讀不到）</div>`;
+  return html + `</div>`;
+}
+
+// ============ SVG 連線 ============
+function pos(el, st) {
+  const r = el.getBoundingClientRect();
+  return { x: r.left - st.left + r.width / 2, y: r.top - st.top + r.height / 2, top: r.top - st.top, bottom: r.bottom - st.top };
+}
+const nodeEl = (name) => { const e = ent(name); return e ? $("layer").querySelector(`[data-id="${e.id}"]`) : null; };
+
+function drawEdges() {
+  if (!S.M) return;
+  const stage = $("stage"), svg = $("svg"), st = stage.getBoundingClientRect();
+  svg.setAttribute("width", stage.scrollWidth); svg.setAttribute("height", stage.scrollHeight);
+  const css = getComputedStyle(document.documentElement);
+  const C = (v) => css.getPropertyValue(v).trim();
+  let out = "";
+  const P = {};
+  const at = (n) => { if (!(n in P)) { const el = nodeEl(n); P[n] = el ? pos(el, st) : null; } return P[n]; };
+  const b = selBlock();
+  const proposer = b ? S.M.nameByAddr.get(b.miner) : null;
+  if (S.view === "broker") {
+    for (const [c, p] of S.M.parentOf) {
+      const a = at(p), z = at(c); if (!a || !z) continue;
+      const mid = (a.bottom + z.top) / 2;
+      out += `<path d="M${a.x} ${a.bottom}V${mid}H${z.x}V${z.top}" fill="none" stroke="${C("--faint")}" stroke-width="1.8" stroke-linejoin="round"/>`;
+    }
+  }
+  if (S.view === "physical") {
+    for (let i = 1; $("rt-" + i); i++) {
+      const s1 = pos($("sn-" + (i - 1)), st), r = pos($("rt-" + i), st), s2 = pos($("sn-" + i), st);
+      out += `<path class="edge-flow" d="M${r.x} ${s1.bottom}V${r.top}M${r.x} ${r.bottom}V${s2.top}" stroke="${C("--cyan")}" stroke-width="2" stroke-dasharray="6 4" fill="none"/>`;
+    }
+  }
+  if ((S.view !== "p2p" && S.overlay) || S.view === "p2p") {
+    for (const l of S.M.links) {
+      const a = at(l.a), z = at(l.b); if (!a || !z) continue;
+      const ea = ent(l.a), eb = ent(l.b);
+      const obsEdge = !ea.validator || !eb.validator;
+      if (S.view === "p2p") {
+        let stroke = obsEdge ? C("--faint") : "#38bdf8", op = obsEdge ? 0.4 : 0.55, w = obsEdge ? 1.2 : 1.8, dash = obsEdge ? "4 4" : "";
+        if (S.hover) { const rel = l.a === S.hover || l.b === S.hover; op = rel ? 0.95 : 0.07; w = rel ? 2.4 : 1; if (rel) stroke = "#38bdf8"; }
+        else if (!obsEdge && proposer && (l.a === proposer || l.b === proposer)) { stroke = "#60a5fa"; op = 0.9; w = 2.4; }
+        out += `<path d="M${a.x} ${a.y}L${z.x} ${z.y}" fill="none" stroke="${stroke}" stroke-opacity="${op}" stroke-width="${w}"${dash ? ` stroke-dasharray="${dash}"` : ""}><title>${esc(l.a)} ↔ ${esc(l.b)}（${esc(l.dialer || "")} 連出）</title></path>`;
+      } else {
+        const qx = (a.x + z.x) / 2 + (Math.abs(a.y - z.y) < 4 ? 0 : 28), qy = (a.y + z.y) / 2 - 22;
+        out += `<path class="edge-flow" d="M${a.x} ${a.y}Q${qx} ${qy} ${z.x} ${z.y}" fill="none" stroke="${C("--cyan")}" stroke-opacity=".5" stroke-width="1.4" stroke-dasharray="5 5"/>`;
+      }
+    }
+  }
+  $("g-edges").innerHTML = out;
+}
+
+// ============ 播放共識：提案沿 P2P 連線送到各 Validator，收錄的簽章再回到出塊者 ============
+function route(from, to) {
+  const prev = new Map([[from, null]]); const q = [from];
+  while (q.length) { const n = q.shift(); if (n === to) break; for (const p of ent(n).peers) if (!prev.has(p)) { prev.set(p, n); q.push(p); } }
+  if (!prev.has(to)) return null;
+  const path = []; for (let n = to; n != null; n = prev.get(n)) path.unshift(n);
+  return path;
+}
+let replayTimer = null;
+function replay() {
+  const b = selBlock(); if (!b || !S.M) return;
+  const proposer = S.M.nameByAddr.get(b.miner);
+  if (!proposer || !nodeEl(proposer)) { toast("找不到這個區塊的出塊者節點"); return; }
+  const g = $("g-packets"); g.innerHTML = "";
+  clearTimeout(replayTimer);
+  const st = $("stage").getBoundingClientRect();
+  const targets = S.M.valNames.filter((n) => n !== proposer);
+  const signers = Array.isArray(b.signers) ? b.signers.map((a) => S.M.nameByAddr.get(a)).filter((n) => n && n !== proposer) : [];
+  const hop = 650;
+  const send = (path, color, delay) => {
+    const pts = path.map(nodeEl).map((el) => (el ? pos(el, st) : null));
+    if (pts.some((p) => !p) || pts.length < 2) return 0;
+    const id = "pk" + Math.random().toString(36).slice(2);
+    const d = "M" + pts.map((p) => `${p.x} ${p.y}`).join("L");
+    const dur = (pts.length - 1) * hop;
+    g.insertAdjacentHTML("beforeend", `<path id="${id}" d="${d}" fill="none" stroke="${color}" stroke-width="2" stroke-opacity=".5" stroke-dasharray="4 4"/>
+      <circle r="5" fill="${color}" opacity="0"><animateMotion dur="${dur}ms" begin="indefinite" fill="freeze"><mpath href="#${id}"/></animateMotion>
+      <set attributeName="opacity" to="1" begin="indefinite"/></circle>`);
+    const c = g.lastElementChild;
+    setTimeout(() => { c.querySelector("set").beginElement(); c.querySelector("animateMotion").beginElement(); }, delay);
+    return dur;
+  };
+  let d1 = 0, unreachable = 0;
+  for (const t of targets) { const p = route(proposer, t); if (!p) { unreachable++; continue; } d1 = Math.max(d1, send(p, "#60a5fa", 0)); }
+  let d2 = 0;
+  for (const s of signers) { const p = route(s, proposer); if (p) d2 = Math.max(d2, send(p, "#10b981", d1 + 250)); }
+  const signedTxt = Array.isArray(b.signers) ? `${b.signers.length} 個 commit 簽章收錄進區塊` : "簽章者未知";
+  toast(`區塊 #${b.number}：${proposer} 提案（第 ${b.round} 輪），${signedTxt}${unreachable ? `；${unreachable} 台沒有連線路徑` : ""}。藍點是提案、綠點是收錄的簽章，都沿實際的 P2P 連線轉送。`);
+  replayTimer = setTimeout(() => { g.innerHTML = ""; }, d1 + d2 + 1200);
+}
+
+// ============ 右側：節點詳細 ============
+const fmtAgo = (sec) => (sec < 60 ? `${sec} 秒前` : sec < 3600 ? `${Math.round(sec / 60)} 分鐘前` : `${(sec / 3600).toFixed(1)} 小時前`);
+const fmtGap = (s) => (s < 60 ? `${s}s` : s < 3600 ? `${Math.round(s / 60)}m` : `${(s / 3600).toFixed(1)}h`);
+const fmtGapFull = (s) => (s < 60 ? `${s} 秒` : s < 3600 ? `${Math.round(s / 60)} 分鐘` : `${(s / 3600).toFixed(1)} 小時`);
+const fmtTime = (ts) => new Date(ts * 1000).toLocaleString("zh-TW", { hour12: false });
+const kv = (k, v, cls) => `<div class="kv${cls ? " " + cls : ""}"><span>${k}</span><span>${v}</span></div>`;
+const nameBtn = (n) => `<button class="lnk" data-name="${esc(n)}">${esc(n)}</button>`;
+
+function renderInspector() {
+  const M = S.M; const e = ent(S.sel);
+  const pill = $("insp-role");
+  if (!e) { $("insp").innerHTML = `<div class="t-muted">點拓撲上的節點看詳細資料</div>`; pill.className = "pill p-plain"; pill.textContent = "—"; return; }
+  pill.className = "pill " + (e.validator ? "p-ok" : "p-plain"); pill.textContent = roleText(e);
+  const b = selBlock(); const role = blockRole(e, b); const [hc, ht] = health(e);
+  const parent = M.parentOf.get(e.name);
+  const gs = [memberGroup(e.name), M.groups.has(e.name) ? M.groups.get(e.name) : null].filter((g) => g != null);
+  const kids = M.children.get(e.name) || [];
+  const hibaRole = e.isAcct ? (e.acting ? "Accounting server（代理中）" : "Accounting server") : e.kind === "broker" ? "Broker" : e.kind === "node" ? "一般節點" : "不在 HiBA 節點表";
+  let s1 = kv("名稱", `<b>${esc(e.name)}</b>`) + kv("HiBA 角色", hibaRole);
+  if (e.kind !== "besu" && e.kind !== "unknown") s1 += kv("HiBA 狀態", e.online ? `<span class="t-ok">● 在線</span>` : `<span class="t-bad">● 離線</span>`);
+  s1 += kv("IP／網段", `<span class="mono">${esc(e.ip || "—")}</span> <span class="t-faint mono">${esc(subnetOf(e.ip))}</span>`);
+  if (e.kind !== "besu" && e.kind !== "unknown") {
+    s1 += kv("Broker 上層", parent ? nameBtn(parent) : "根（最上層）");
+    s1 += kv("群組", gs.length ? gs.map((g) => `<span style="color:${GROUP_COLORS[g % GROUP_COLORS.length]}">群組 ${letter(g)}</span>`).join("、") : "—");
+    if (kids.length) s1 += kv("下層節點", kids.map(nameBtn).join("、"));
+    if (e.md5) s1 += kv("HiBA 版本", `<span class="mono">${esc(e.md5.slice(0, 8))}</span>${e.current === false ? ` <span class="t-warn">（不是最新）</span>` : ""}`);
+  }
+  let s2 = kv("狀態", `<span class="t-${hc === "muted" ? "muted" : hc}">● ${esc(ht)}</span>`);
+  if (e.besu && M.latest) {
+    const lag = M.latest.number - e.besu.blockNumber;
+    s2 += kv("目前高度", `<span class="mono"><b>#${e.besu.blockNumber}</b></span> <span class="t-muted">${lag <= 0 ? "（最新）" : `（落後 ${lag} 塊）`}</span>`);
+  }
+  if (b) {
+    const badge = { proposer: `<span class="cb proposer">${ico("crown")}區塊 #${b.number} 出塊者</span>`, signed: `<span class="cb signed">${ico("check")}區塊 #${b.number} 簽章已收錄</span>`,
+      missed: `<span class="cb missed">${ico("circle")}區塊 #${b.number} 未收錄簽章</span>`, unknown: `<span class="cb unknown">區塊 #${b.number} 簽章未知</span>`,
+      sync: `<span class="cb sync">${ico("eye")}只同步、不參與共識</span>`, none: `<span class="cb none">不在鏈上</span>` }[role];
+    s2 += kv("選中區塊", badge);
+    if (role === "missed") s2 += `<div class="hint plain">QBFT 收到 ${M.besu.quorum} 個 commit 就出塊，之後到的簽章不會寫進區塊。偶爾未收錄是正常的；一直未收錄才要看這台的連線或時間。</div>`;
+  }
+  if (e.val) {
+    const v = e.val; const pct = sharePct(e);
+    s2 += kv("出塊", `${v.proposed} 塊 · ${pct}%${v.lastProposedNumber != null ? ` <span class="t-faint">（最近 #${v.lastProposedNumber}）</span>` : ""}`);
+    const sb = M.besu.window && M.besu.window.signedBlocks;
+    if (sb) s2 += kv("簽章收錄", `${v.signed || 0}／${sb} 塊 <span class="t-faint">（${Math.round((100 * (v.signed || 0)) / sb)}%）</span>`);
+    s2 += kv("Validator 位址", `<button class="copy" data-copy="${esc(e.address)}" title="${esc(e.address)}">${esc(short(e.address))} ⧉</button>`);
+  } else if (e.address) {
+    s2 += kv("節點金鑰位址", `<button class="copy" data-copy="${esc(e.address)}" title="${esc(e.address)}">${esc(short(e.address))} ⧉</button>`);
+  }
+  let s3 = "";
+  if (e.besu) {
+    const r = e.besu;
+    s3 += `<div><div class="kv"><span>P2P 連線（點選跳過去）</span><span class="mono">${r.peers} peers</span></div>
+      <div class="chips">${e.peers.map((p) => `<button class="chip" data-name="${esc(p)}">${esc(p)}</button>`).join("") || `<span class="t-muted">—</span>`}</div>
+      ${r.peers > e.peers.length ? `<div class="t-faint" style="margin-top:6px;font-size:11.5px">另有 ${r.peers - e.peers.length} 條連線對應不到節點（例如經過 NAT 的那一側，對方會看到真實位址）</div>` : ""}</div>`;
+    const ver = (r.clientVersion || "").split("/")[1] || r.clientVersion || "—";
+    s3 += kv("Besu 版本", `<span class="mono" title="${esc(r.clientVersion)}">${esc(ver)}</span>`, "sep");
+    if (r.sameGenesis != null) s3 += kv("Genesis", r.sameGenesis ? `<span class="t-ok">與 accounting server 一致</span>` : `<span class="t-bad">不同！這台在另一條鏈</span>`);
+    s3 += kv("RPC", `<button class="copy" data-copy="${esc(r.rpcUrl)}" title="${esc(r.rpcUrl)}">${esc(r.rpcUrl)} ⧉</button>`);
+    s3 += kv("回報", fmtAgo(r.reportAgeSec || 0));
+  } else {
+    s3 += `<div class="t-muted">${e.kind === "unknown" ? "鏈上有這個 Validator，但沒有節點回報它的 Besu（那台的 HiBA 沒有開、還沒換版，或 rpcURL 不是本機）。" : "這台沒有回報 Besu 狀態（沒有跑 Besu，或 rpcURL 指向別台）。"}</div>`;
+  }
+  const w = walletOf(e.chain);
+  if (w) s3 += `<div class="sep">${kv("上鏈錢包", `<span class="pill ${w[0] === "t-ok" ? "p-ok" : w[0] === "t-faint" ? "p-plain" : w[0] === "t-bad" ? "p-bad" : "p-warn"}">${ico("key")}${w[1]}</span>`)}${w[2] && w[0] !== "t-ok" ? `<div class="hint warn" style="margin-top:8px">${esc(w[2])}</div>` : ""}</div>`;
+  const sec = (title, color, body) => `<div><div class="sec-h"><i style="background:${color}"></i>${title}</div><div class="sec">${body}</div></div>`;
+  $("insp").innerHTML = sec("基本與網路", "var(--blue)", s1) + sec("區塊鏈與共識", "var(--ok)", s2) + sec("P2P 連線與 Besu", "#a855f7", s3);
+}
+
+// ============ 下方：區塊時間軸 ============
+function renderStrip() {
+  const M = S.M; const bl = M.blocks; const sel = selBlock();
+  const n = M.besu ? M.besu.validatorCount : 0;
+  $("strip-range").textContent = bl.length ? `（#${bl[0].number} – #${bl[bl.length - 1].number}）` : "";
+  $("strip").innerHTML = bl.map((b) => {
+    const pn = M.nameByAddr.get(b.miner) || short(b.miner);
+    const cls = ["blk", b.txs ? "tx" : "", b.round > 0 ? "r" : "", sel && sel.number === b.number ? "sel" : ""].filter(Boolean).join(" ");
+    const tip = `#${b.number} · ${fmtTime(b.timestamp)}\n出塊者 ${pn}\n${b.txs} 筆交易 · 第 ${b.round} 輪 · ${b.seals} 個簽章${b.gap != null ? `\n距上一塊 ${fmtGapFull(b.gap)}` : ""}`;
+    return `<button class="${cls}" data-block="${b.number}" title="${esc(tip)}" aria-pressed="${sel && sel.number === b.number}">
+      <div class="r1"><b class="mono">#${b.number}</b>${b.round > 0 ? `<span class="rb">第 ${b.round} 輪</span>` : `<span class="mono">${b.gap != null ? fmtGap(b.gap) : b.number === 0 ? "genesis" : ""}</span>`}</div>
+      <div class="r2"><i style="background:${M.color.get(pn) || "var(--faint)"}"></i><span>${esc(shortName(pn))}</span></div>
+      <div class="r3">${b.txs ? `<span class="txb">${b.txs} tx</span>` : `<span>空區塊</span>`}<span class="mono">${b.seals}/${n}</span></div></button>`;
+  }).join("") || `<div class="t-muted">還沒有區塊資料</div>`;
+  const odd = bl.find((b) => b.round > 0);
+  $("strip-btns").innerHTML = (odd ? `<button class="rbtn amber" data-block="${odd.number}">${ico("alert")} 最近換輪的區塊 #${odd.number}（第 ${odd.round} 輪）</button>` : "")
+    + (bl.length ? `<button class="rbtn" data-block="latest">最新 #${bl[0].number}</button>` : "");
+  const sb = $("strip").querySelector(".sel");
+  if (sb && S.scrollStrip) {
+    // 只橫向捲時間軸，不動整頁
+    const strip = $("strip"), r = sb.getBoundingClientRect(), sr = strip.getBoundingClientRect();
+    strip.scrollLeft += r.left - sr.left - (strip.clientWidth - r.width) / 2;
+    S.scrollStrip = false;
+  }
+}
+
+// ============ 頂部 ============
+function renderHeader() {
+  const M = S.M; const bz = M.besu; const b = selBlock();
+  const latest = M.latest;
+  $("live-dot").classList.toggle("off", !!S.err);
+  $("live-text").textContent = S.err ? "讀取失敗，10 秒後重試" : `每 10 秒更新 · ${new Date(S.at).toLocaleTimeString("zh-TW", { hour12: false })}`;
+  if (latest) {
+    const pn = M.nameByAddr.get(latest.miner) || short(latest.miner);
+    $("k-latest").innerHTML = `<span class="mono ${bz.stalled ? "t-bad" : ""}">#${latest.number}</span> <small class="t-blue">(${esc(pn)})</small> <small class="t-faint">${fmtAgo(latest.secondsAgo)}</small>`;
+  } else $("k-latest").textContent = "—";
+  if (bz && bz.validatorCount) {
+    const cls = bz.healthyValidators >= bz.validatorCount ? "t-ok" : bz.healthyValidators >= bz.quorum ? "t-warn" : "t-bad";
+    $("k-val").innerHTML = `<span class="${cls}">${bz.healthyValidators}/${bz.validatorCount} 正常</span> <small class="t-faint">需 ${bz.quorum}</small>`;
+  } else $("k-val").textContent = "—";
+  if (b && bz) {
+    const ok = b.seals >= bz.quorum;
+    $("k-sigs").innerHTML = `<span class="mono">${b.seals}/${bz.validatorCount}</span> <small class="${ok ? "t-ok" : "t-bad"}">(QBFT ≥${bz.quorum})</small>`;
+    $("block-badge").textContent = `檢視區塊 #${b.number}${S.block == null ? "（最新）" : ""}`;
+  } else { $("k-sigs").textContent = "—"; $("block-badge").textContent = "—"; }
+  if (bz) {
+    const med = bz.window && bz.window.medianEmptyGapSec;
+    $("k-empty").innerHTML = `${fmtGapFull(bz.emptyBlockPeriodSec)}${med > 0 ? ` <small class="t-faint">實測 ${fmtGapFull(med)}</small>` : ""}`;
+  } else $("k-empty").textContent = "—";
+  // 基準：鏈有沒有在走、版本與 genesis 是否一致
+  const pill = $("baseline");
+  const reps = bz ? bz.nodes.filter((n) => n.local) : [];
+  const vers = new Set(reps.map((r) => (r.clientVersion || "").split("/")[1]).filter(Boolean));
+  const badGen = reps.filter((r) => r.sameGenesis === false).map((r) => r.name);
+  let cls = "p-ok", txt;
+  if (!bz) { cls = "p-warn"; txt = S.besuErr ? "讀不到 /api/besu：" + S.besuErr : "沒有區塊鏈資料"; }
+  else if (bz.error) { cls = "p-bad"; txt = "accounting server 讀不到鏈：" + bz.error; }
+  else if (bz.stalled) { cls = "p-bad"; txt = `超過 ${fmtGapFull(bz.emptyBlockPeriodSec + 120)} 沒有新區塊`; }
+  else if (badGen.length) { cls = "p-bad"; txt = `Genesis 不同：${badGen.join("、")}`; }
+  else if (bz.healthyValidators < bz.quorum) { cls = "p-bad"; txt = `正常的 Validator 不到 ${bz.quorum} 台，可能停止出塊`; }
+  else {
+    if (vers.size > 1 || bz.healthyValidators < bz.validatorCount) cls = "p-warn";
+    txt = `${latest ? "#" + latest.number + " · " : ""}Besu ${[...vers].join("、") || "?"}${vers.size > 1 ? "（版本不一致）" : ""} · Genesis 一致`;
+  }
+  pill.className = "pill " + cls;
+  pill.innerHTML = `<span class="d"></span><span>${esc(txt)}</span>`;
+  pill.title = bz ? `chainId ${bz.chainId} · genesis ${bz.genesisHash}` : "";
+  // 換輪的區塊
+  const rb = $("round-banner");
+  if (b && b.round > 0) {
+    const pn = M.nameByAddr.get(b.miner) || short(b.miner);
+    rb.innerHTML = `<div><b class="lbl">第 ${b.round} 輪</b>區塊 <b>#${b.number}</b>${b.gap != null ? ` 距上一塊 ${fmtGapFull(b.gap)}` : ""}：前 ${b.round} 輪都沒在時限內完成（逾時就換下一位出塊者、時限加倍），第 ${b.round} 輪才由 <b>${esc(pn)}</b> 出塊。</div>${S.block != null ? `<button class="linkbtn" data-block="latest">回到最新</button>` : ""}`;
+    rb.classList.add("show");
+  } else rb.classList.remove("show");
+  const eb = $("err-banner");
+  if (S.err) { eb.innerHTML = `<div><b class="lbl">讀取失敗</b>${esc(S.err)}（顯示的是上一次的資料）</div>`; eb.classList.add("show"); }
+  else eb.classList.remove("show");
+  document.querySelectorAll(".seg button").forEach((x) => x.setAttribute("aria-selected", String(x.dataset.view === S.view)));
+  $("view-title").textContent = VIEWS[S.view];
+  $("overlay-wrap").style.display = S.view === "p2p" ? "none" : "";
+  $("chk-overlay").checked = S.overlay;
+  $("btn-replay").disabled = !b || !M.nameByAddr.get(b.miner);
+}
+
+function renderTopo() {
+  const L = $("layer");
+  L.innerHTML = S.view === "broker" ? brokerHtml() : S.view === "physical" ? physicalHtml() : p2pHtml();
+  requestAnimationFrame(drawEdges);
+}
+function renderAll() {
+  if (!S.M) return;
+  if (!S.sel || !ent(S.sel)) S.sel = S.M.root || (S.M.E.keys().next().value || null);
+  renderHeader(); renderTopo(); renderInspector(); renderStrip();
+}
+
+// ============ 讀資料 ============
+async function getJson(url) {
+  const r = await fetch(url, { cache: "no-store" });
+  if (!r.ok) throw new Error(`${url} HTTP ${r.status}`);
+  return r.json();
+}
+async function load() {
+  const [a, b] = await Promise.allSettled([getJson("/api/nodes"), getJson("/api/besu")]);
+  if (a.status === "fulfilled") { S.api = a.value; S.err = ""; } else S.err = a.reason && a.reason.message || "讀不到 /api/nodes";
+  if (b.status === "fulfilled") { S.besu = b.value; S.besuErr = ""; } else S.besuErr = b.reason && b.reason.message || "讀不到";
+  if (!S.api && !S.besu) { $("layer").innerHTML = `<div class="empty">讀不到資料：${esc(S.err)}</div>`; return; }
+  S.at = Date.now();
+  S.M = build(S.api, S.besu);
+  renderAll();
+}
+
+// ============ 互動 ============
+let toastT = null;
+function toast(msg) { const t = $("toast"); t.textContent = msg; t.classList.add("show"); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove("show"), 3200); }
+async function copy(text) {
+  try { await navigator.clipboard.writeText(text); }
+  catch (e) { const ta = document.createElement("textarea"); ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0"; document.body.appendChild(ta); ta.select(); try { document.execCommand("copy"); } catch (x) { /* ignore */ } ta.remove(); }
+  toast("已複製 " + text);
+}
+function selectNode(name) { S.sel = name; renderTopo(); renderInspector(); }
+function selectBlock(v) {
+  S.block = v === "latest" ? null : Number(v);
+  if (S.M && S.block != null && S.M.blocks.length && S.block === S.M.blocks[0].number) S.block = null;
+  S.scrollStrip = true;
+  $("g-packets").innerHTML = "";
+  renderHeader(); renderTopo(); renderInspector(); renderStrip();
+}
+document.addEventListener("click", (ev) => {
+  const t = ev.target.closest("[data-copy],[data-block],[data-view],[data-name]");
+  if (!t) return;
+  if (t.dataset.copy != null) copy(t.dataset.copy);
+  else if (t.dataset.block != null) selectBlock(t.dataset.block);
+  else if (t.dataset.view) { S.view = t.dataset.view; S.hover = null; store.set("hiba.topo.view", S.view); $("g-packets").innerHTML = ""; renderHeader(); renderTopo(); }
+  else if (t.dataset.name) selectNode(t.dataset.name);
+});
+document.addEventListener("keydown", (ev) => {
+  const t = ev.target.closest && ev.target.closest(".card[data-name]");
+  if (t && (ev.key === "Enter" || ev.key === " ")) { ev.preventDefault(); selectNode(t.dataset.name); }
+});
+$("layer").addEventListener("mouseover", (ev) => {
+  if (S.view !== "p2p") return;
+  const c = ev.target.closest(".card[data-name]"); const n = c ? c.dataset.name : null;
+  if (n === S.hover) return;
+  S.hover = n;
+  const peers = n ? ent(n).peers : [];
+  $("layer").querySelectorAll(".card[data-name]").forEach((el) => el.classList.toggle("dim", !!n && el.dataset.name !== n && !peers.includes(el.dataset.name)));
+  drawEdges();
+});
+$("layer").addEventListener("mouseleave", () => { if (S.hover) { S.hover = null; $("layer").querySelectorAll(".card.dim").forEach((el) => el.classList.remove("dim")); drawEdges(); } });
+$("chk-overlay").addEventListener("change", (ev) => { S.overlay = ev.target.checked; store.set("hiba.topo.overlay", S.overlay ? "1" : "0"); drawEdges(); });
+$("btn-replay").addEventListener("click", replay);
+$("btn-theme").addEventListener("click", () => {
+  const next = document.documentElement.dataset.theme === "light" ? "dark" : "light";
+  document.documentElement.dataset.theme = next; store.set("hiba.topo.theme", next); drawEdges();
+});
+let rz = null;
+window.addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(() => (S.view === "p2p" ? renderTopo() : drawEdges()), 120); });
+
+load();
+setInterval(() => { load().catch((e) => { S.err = e.message; }); }, 10000);
+</script>
+</body>
+</html>

@@ -48,6 +48,44 @@ class BesuStatusTest {
     }
 
     @Test
+    @DisplayName("區塊 #46（第 7 輪）：從 committed seals 還原 4 個簽章的 Validator；hash 對不上就不猜")
+    void sealSigners() {
+        JSONObject b = new JSONObject()
+                .put("parentHash", "0xc031f50ebe5a9f66c87e09109260f6a2734e89c5f05a7510bf30bb69b3c7aadf")
+                .put("sha3Uncles", "0x1dcc4de8dec75d7aab85b567b6ccd41ad312451b948a7413f0a142fd40d49347")
+                .put("miner", "0xbf5ebad15f7660f5314e3aff781a54d9a1b43baf")
+                .put("stateRoot", "0x2b31b6a218d74d065c419b49542c31b2e1534d2b1def6775d8cc88a6dae2aa40")
+                .put("transactionsRoot", "0x5cbe00d84a3bd5c499f92297a77e3c5d06e5d949709af891da4dfc8365206c5b")
+                .put("receiptsRoot", "0x056b23fbba480696b65fe5a59b8f2148a1299103c4f57df839233af2cf4ca2d2")
+                .put("logsBloom", "0x" + "0".repeat(512))
+                .put("difficulty", "0x1")
+                .put("number", "0x2e")
+                .put("gasLimit", "0x1fffffffffffff")
+                .put("gasUsed", "0x5208")
+                .put("timestamp", "0x6b114168")
+                .put("extraData", "0xf9019da00000000000000000000000000000000000000000626573752032362e31312e30"
+                        + "f86994226130fae4de6f8029bc0567b90051b5d6c3d27a94274241197e31bd5c352a8c05576e10220d2c89f6"
+                        + "9434e9a66a22facafae25aea0adb0d9eaf1583f56494bf5ebad15f7660f5314e3aff781a54d9a1b43baf"
+                        + "94d75fd7b17bb2c70a6058f754bed8bd343cbe57f3c007f9010c"
+                        + "b8413ddc39d52381dba9957361aee86e188f2cc90132efdddc1a5124dd09ec6016e8325bd3d0838927d21dee0a989b78652440614fc61a5296ebfd93cf723df48a9e00"
+                        + "b84109d2ef4870bacd3b23e6ba7ec23bbf6a0c59b88bface2e3a27c074572b276bfa460090cd13e842dc4b00064955a336ebf71d2001deae38f8259555101bf6a7a400"
+                        + "b8414f783161a770b55554ec77d51aa12de657b24692c4d0f2899506a6bd4901100a4c008a3a341b67ee2d25a4fb6931a93bac7d0f8435243260220e2cc1c045488100"
+                        + "b841d1c3583b95e58966047b20cf105da05275c5285d8459a013f56bdda0a9d34c025c8512f9b7ba331c1ec0b385e2e14d6ab343cae2b87e8c7d900919cacf307df501")
+                .put("mixHash", "0x63746963616c2062797a616e74696e65206661756c7420746f6c6572616e6365")
+                .put("nonce", "0x0000000000000000")
+                .put("baseFeePerGas", "0x0")
+                .put("hash", "0xe970ec7397347576d3ba50e8c88d23f353f89b31533a67eafbc5857d28ac28ad");
+        assertThat(BesuStatus.decodeExtraData(b.getString("extraData")).getLong("round")).isEqualTo(7);
+        assertThat(BesuStatus.sealSigners(b).toList()).containsExactly(
+                "0x274241197e31bd5c352a8c05576e10220d2c89f6",
+                "0xd75fd7b17bb2c70a6058f754bed8bd343cbe57f3",
+                "0xbf5ebad15f7660f5314e3aff781a54d9a1b43baf",
+                "0x34e9a66a22facafae25aea0adb0d9eaf1583f564");
+        assertThat(BesuStatus.sealSigners(new JSONObject(b.toMap()).put("gasUsed", "0x5209"))).isNull();
+        assertThat(BesuStatus.sealSigners(new JSONObject())).isNull();
+    }
+
+    @Test
     @DisplayName("壞掉的 extraData 不丟例外")
     void decodeGarbage() {
         assertThat(BesuStatus.decodeExtraData("0x").has("decodeError")).isTrue();

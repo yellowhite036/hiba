@@ -33,7 +33,10 @@ import org.json.JSONObject;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.web3j.crypto.Hash;
+import org.web3j.crypto.Keys;
+import org.web3j.crypto.Sign;
 import org.web3j.rlp.RlpDecoder;
+import org.web3j.rlp.RlpEncoder;
 import org.web3j.rlp.RlpList;
 import org.web3j.rlp.RlpString;
 import org.web3j.rlp.RlpType;
@@ -196,6 +199,69 @@ public final class BesuStatus {
             out.put("decodeError", String.valueOf(e.getMessage()));
         }
         return out;
+    }
+
+    /** 區塊標頭欄位（RLP 順序）：n = 數值、b = bytes、x = extraData；? = 之後的分叉才有的欄位，區塊有才放 */
+    private static final String[][] HEADER_FIELDS = {
+            {"parentHash", "b"}, {"sha3Uncles", "b"}, {"miner", "b"}, {"stateRoot", "b"},
+            {"transactionsRoot", "b"}, {"receiptsRoot", "b"}, {"logsBloom", "b"}, {"difficulty", "n"},
+            {"number", "n"}, {"gasLimit", "n"}, {"gasUsed", "n"}, {"timestamp", "n"}, {"extraData", "x"},
+            {"mixHash", "b"}, {"nonce", "b"}, {"baseFeePerGas", "n?"}, {"withdrawalsRoot", "b?"},
+            {"blobGasUsed", "n?"}, {"excessBlobGas", "n?"}, {"parentBeaconBlockRoot", "b?"}, {"requestsHash", "b?"}};
+
+    /**
+     * 還原區塊 committed seals 的簽章者（Validator 位址）。
+     * QBFT 的 seal 是對「extraData 的 seals 清空、保留實際輪次」的區塊標頭 keccak 簽章；
+     * 區塊 hash 則是輪次也歸 0 的版本，用它確認標頭序列化正確，不對就回傳 null（不猜）。
+     */
+    static JSONArray sealSigners(JSONObject b) {
+        try {
+            RlpList outer = RlpDecoder.decode(Numeric.hexStringToByteArray(b.getString("extraData")));
+            List<RlpType> f = ((RlpList) outer.getValues().get(0)).getValues();
+            if (f.size() < 5 || !(f.get(4) instanceof RlpList seals)) {
+                return null;
+            }
+            byte[] sealExtra = RlpEncoder.encode(new RlpList(f.get(0), f.get(1), f.get(2), f.get(3), new RlpList()));
+            byte[] hashExtra = RlpEncoder.encode(
+                    new RlpList(f.get(0), f.get(1), f.get(2), RlpString.create(BigInteger.ZERO), new RlpList()));
+            String blockHash = Numeric.toHexString(Hash.sha3(headerRlp(b, hashExtra)));
+            if (!blockHash.equalsIgnoreCase(b.optString("hash"))) {
+                return null;
+            }
+            byte[] sealHash = Hash.sha3(headerRlp(b, sealExtra));
+            JSONArray out = new JSONArray();
+            for (RlpType s : seals.getValues()) {
+                byte[] sig = ((RlpString) s).getBytes();
+                if (sig.length != 65) {
+                    return null;
+                }
+                byte v = sig[64] < 27 ? (byte) (sig[64] + 27) : sig[64];
+                Sign.SignatureData sd = new Sign.SignatureData(v,
+                        Arrays.copyOfRange(sig, 0, 32), Arrays.copyOfRange(sig, 32, 64));
+                out.put("0x" + Keys.getAddress(Sign.signedMessageHashToKey(sealHash, sd)).toLowerCase(Locale.ROOT));
+            }
+            return out;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static byte[] headerRlp(JSONObject b, byte[] extraData) {
+        List<RlpType> list = new ArrayList<>();
+        for (String[] field : HEADER_FIELDS) {
+            String type = field[1];
+            if (type.endsWith("?") && !b.has(field[0])) {
+                continue;
+            }
+            if (type.equals("x")) {
+                list.add(RlpString.create(extraData));
+            } else if (type.startsWith("n")) {
+                list.add(RlpString.create(Numeric.toBigInt(b.getString(field[0]))));
+            } else {
+                list.add(RlpString.create(Numeric.hexStringToByteArray(b.getString(field[0]))));
+            }
+        }
+        return RlpEncoder.encode(new RlpList(list));
     }
 
     // ============ 節點：查本機 Besu、送給 accounting server ============
@@ -579,7 +645,7 @@ public final class BesuStatus {
     private static JSONObject blockInfo(JSONObject b) {
         JSONArray txs = b.optJSONArray("transactions");
         JSONObject extra = decodeExtraData(b.optString("extraData", "0x"));
-        return new JSONObject()
+        JSONObject info = new JSONObject()
                 .put("number", quantity(b.opt("number")))
                 .put("hash", b.optString("hash", ""))
                 .put("timestamp", quantity(b.opt("timestamp")))
@@ -588,6 +654,11 @@ public final class BesuStatus {
                 .put("gasUsed", quantity(b.opt("gasUsed")))
                 .put("round", extra.optLong("round", -1))
                 .put("seals", extra.optInt("seals", -1));
+        JSONArray signers = sealSigners(b);
+        if (signers != null) {
+            info.put("signers", signers);
+        }
+        return info;
     }
 
     // ============ 輸出 ============
@@ -615,6 +686,8 @@ public final class BesuStatus {
         // 最近區塊：間隔、出塊者名稱；各 Validator 出塊次數
         Map<String, Integer> proposed = new HashMap<>();
         Map<String, JSONObject> lastProposed = new HashMap<>();
+        Map<String, Integer> signed = new HashMap<>();
+        int signedBlocks = 0;
         List<Long> gaps = new ArrayList<>();
         List<Long> emptyGaps = new ArrayList<>();
         long txTotal = 0;
@@ -639,6 +712,13 @@ public final class BesuStatus {
                 out.put("minerName", node.optString("name"));
             }
             proposed.merge(miner, 1, Integer::sum);
+            JSONArray signers = b.optJSONArray("signers");
+            if (signers != null && b.optLong("number") > 0) {
+                signedBlocks++;
+                for (int i = 0; i < signers.length(); i++) {
+                    signed.merge(signers.getString(i), 1, Integer::sum);
+                }
+            }
             lastProposed.put(miner, b);
             txTotal += b.optInt("txs");
             blockArray.put(out);
@@ -653,7 +733,8 @@ public final class BesuStatus {
         int healthy = 0;
         JSONArray valArray = new JSONArray();
         for (String addr : vals) {
-            JSONObject v = new JSONObject().put("address", addr).put("proposed", proposed.getOrDefault(addr, 0));
+            JSONObject v = new JSONObject().put("address", addr).put("proposed", proposed.getOrDefault(addr, 0))
+                    .put("signed", signed.getOrDefault(addr, 0));
             JSONObject last = lastProposed.get(addr);
             if (last != null) {
                 v.put("lastProposedNumber", last.optLong("number")).put("lastProposedAt", last.optLong("timestamp"));
@@ -713,6 +794,7 @@ public final class BesuStatus {
                         .put("from", blocks.isEmpty() ? -1 : blocks.get(0).optLong("number"))
                         .put("to", latestNumber)
                         .put("txTotal", txTotal)
+                        .put("signedBlocks", signedBlocks)
                         .put("maxGapSec", maxGap)
                         .put("medianGapSec", median(gaps))
                         .put("medianEmptyGapSec", median(emptyGaps)));
