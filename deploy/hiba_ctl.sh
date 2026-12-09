@@ -25,6 +25,11 @@
 #                                 在操作者節點（預設 173，環境變數 HIBA_ADMIN_NODE）本機呼叫 /admin，由它的 TPM 簽章。
 #                                 操作：status、log grep=<正規表示式> [lines=20]、getfile fileName=<檔名>、restart
 #                                 （all 只能用 status、log）；wait=<秒> 改等待時間
+#   gov <節點|all> [list]          治理合約：提案、投票狀況、這台能不能投票、目前的發起者角色
+#   gov <節點|all> approve|reject|execute <編號>
+#                                 用該節點自己的設備錢包投票（每台一票；all＝每台各投一次）
+#   gov <節點> grant|revoke <EK|節點> <服務|*> [說明]
+#                                 提案：讓某台設備可以（不再可以）發起某個服務；提案者自動算一票贊成
 #
 # 例：
 #   bash deploy/hiba_ctl.sh run all 'uptime'
@@ -35,6 +40,8 @@
 #   bash deploy/hiba_ctl.sh admin all log 'grep=Rejected|expected EK' lines=3
 #   bash deploy/hiba_ctl.sh admin 12 getfile fileName=wallet_test.txt
 #   bash deploy/hiba_ctl.sh admin 205 restart
+#   bash deploy/hiba_ctl.sh gov 173 grant 205 getFile
+#   bash deploy/hiba_ctl.sh gov 141,11 approve 0
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -347,6 +354,91 @@ EOF
 }
 
 # ---------------------------------------------------------------------------
+# 治理合約（HiBAGovernance）：提案、投票都用「那台節點自己的設備錢包」，在那台本機呼叫 /api/gov
+PYBIN=""
+pybin() {
+    [ -n "$PYBIN" ] && { echo "$PYBIN"; return; }
+    if python3 -c 1 >/dev/null 2>&1; then PYBIN=python3; else PYBIN=python; fi
+    echo "$PYBIN"
+}
+
+gov_fmt() {  # stdin：/api/gov 的 JSON
+    PYTHONIOENCODING=utf-8 "$(pybin)" -c '
+import json, sys, time
+raw = sys.stdin.read()
+try:
+    d = json.loads(raw)
+except Exception:
+    print(raw.strip() or "(沒有回應)"); sys.exit(1)
+if "error" in d:
+    print("✘", d["error"]); sys.exit(1)
+def t(ms): return time.strftime("%m-%d %H:%M", time.localtime(ms / 1000)) if ms else "-"
+def prop(p):
+    tag = "復原" if p.get("recovery") else "一般"
+    mine = {"approve": "我：贊成", "reject": "我：反對", "none": "我：未投"}.get(p.get("myVote"), "")
+    print("  #%-3s %-8s %s 贊成 %s/%s 反對 %s（%s 位 Validator）%s %s" % (p["id"], p["status"], tag,
+          p["approvals"], p["required"], p["rejections"], p["voters"], mine, "→ 可以執行" if p.get("canExecute") else ""))
+    print("       %s" % p["action"])
+    if p.get("description") and p["description"] != p["action"]:
+        print("       說明：%s" % p["description"])
+    extra = "，可執行時間 " + t(p["executableAt"]) if p.get("recovery") else ""
+    print("       提案 %s，到期 %s%s，提案者 %s" % (t(p["createdAt"]), t(p["expiresAt"]), extra, (p.get("proposerEk") or "復原金鑰")[:8]))
+if "proposals" in d:
+    print("錢包 %s，%s" % (d["wallet"], "可以投票（EK " + d["voterEk"][:8] + "…）" if d.get("canVote") else "不能投票（錢包沒綁定，或不是有效的 Validator）"))
+    print("提案期限 %d 天，復原延遲 %d 天，提案共 %d 個" % (d["proposalLifetimeSec"] // 86400, d["recoveryDelaySec"] // 86400, d["proposalCount"]))
+    for p in d["proposals"]:
+        prop(p)
+    if "initiators" in d:
+        print("發起者角色：" + ("、".join("%s…:%s" % (g["ek"][:8], g["service"]) for g in d["initiators"]) or "（還沒有）"))
+elif "proposal" in d:
+    print("✔ %s #%s（tx %s）" % (d.get("action", "propose"), d["proposalId"], d["tx"][:12]))
+    prop(d["proposal"])
+elif "tx" in d:
+    print("✔ #%s tx %s" % (d.get("proposalId"), d["tx"]))
+else:
+    prop(d)
+'
+}
+
+gov_ek() {  # EK 或節點名稱（173、NewNode-173）→ EK（從 pi 的 /api/nodes 查）
+    local a="$1"
+    if [[ "$a" =~ ^[0-9A-Fa-f]{16,}$ ]]; then echo "${a^^}"; return; fi
+    on pi -- curl -s -m 10 http://localhost:8092/api/nodes | "$(pybin)" -c '
+import json, sys
+want = sys.argv[1]
+for n in json.load(sys.stdin)["nodes"]:
+    if n["name"] == want or n["name"].endswith("-" + want):
+        print(n["ek"]); sys.exit(0)
+sys.exit(1)' "$a" || die "找不到節點「$a」的 EK（pi 的 /api/nodes）"
+}
+
+cmd_gov() {
+    [ $# -ge 1 ] || die "用法：gov <節點|all> [list | approve|reject|execute <編號> | grant|revoke <EK|節點> <服務|*> [說明]]"
+    local nodes="$1" op="${2:-list}" path method=GET body=""
+    case "$op" in
+        list) path=/api/gov ;;
+        approve|reject|execute)
+            [[ "${3:-}" =~ ^[0-9]+$ ]] || die "用法：gov <節點> $op <提案編號>"
+            path="/api/gov/$3/$op"; method=POST ;;
+        grant|revoke)
+            [ $# -ge 4 ] || die "用法：gov <節點> $op <EK|節點> <服務|*> [說明]"
+            [ "$nodes" != all ] && [[ "$nodes" != *,* ]] || die "提案一次只從一台送出"
+            local ek; ek="$(gov_ek "$3")" || exit 1
+            local action=grantInitiator; [ "$op" = revoke ] && action=revokeInitiator
+            body="$("$(pybin)" -c 'import json,sys; print(json.dumps({"action":sys.argv[1],"ek":sys.argv[2],"service":sys.argv[3],"description":sys.argv[4]}))' \
+                "$action" "$ek" "$4" "${5:-}")"
+            path=/api/gov/propose; method=POST ;;
+        [0-9]*) path="/api/gov/$op" ;;
+        *) die "不認得的操作：$op" ;;
+    esac
+    _gov() {
+        printf '%s' "$body" | on "$1" -- \
+            "curl -s -m 120 -X $method http://localhost:8092$path -H 'Content-Type: application/json' --data-binary @-" | gov_fmt
+    }
+    for_nodes "$nodes" _gov
+}
+
+# ---------------------------------------------------------------------------
 sub="${1:-}"; shift || true
 case "$sub" in
     check) cmd_check ;;
@@ -360,6 +452,7 @@ case "$sub" in
     deploy) cmd_deploy "$@" ;;
     wait) cmd_wait "$@" ;;
     admin) cmd_admin "$@" ;;
+    gov) cmd_gov "$@" ;;
     ""|-h|--help|help) sed -n '2,/^set /{/^set /!p}' "$0" ;;
     *) die "不認得的指令：$sub（bash $0 help 看說明）" ;;
 esac

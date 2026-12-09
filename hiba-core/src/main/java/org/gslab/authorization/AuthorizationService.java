@@ -23,6 +23,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.gslab.authorization.AuthorizationCertificate.ValidatorSignature;
 import org.gslab.authorization.ValidatorRegistryClient.Validator;
 import org.gslab.authorization.ValidatorRegistryClient.ValidatorSet;
+import org.gslab.governance.GovernanceConfig;
 import org.gslab.sdns.HiBAInitial;
 import org.gslab.tpm.TPMService;
 import org.gslab.tpm.blockchain.Web3BlockchainService;
@@ -56,6 +57,8 @@ public final class AuthorizationService {
     /** validator 端簽過的憑證 nonce → 到期時間 */
     private final Map<String, Long> signedNonces = new ConcurrentHashMap<>();
     private ValidatorSignServer server;
+    /** 發起者角色（鏈上 InitiatorRegistry）；沒有設定位址時為 null＝不檢查角色 */
+    private volatile InitiatorRoles roles;
     /** 上層 broker 的 EK（非 Validator 節點用來自動決定網域）；測試可替換 */
     Supplier<String> upperBrokerEk = () -> SignRelay.get().upperBrokerEk();
     /** 上次決定的網域與來源（變動時記 log 一次） */
@@ -65,6 +68,15 @@ public final class AuthorizationService {
 
     private AuthorizationService(AuthorizationConfig config, Web3BlockchainService chain) {
         this(config, chain, config.isEnabled() ? new ValidatorRegistryClient(chain, config.getValidatorRegistry()) : null);
+        GovernanceConfig gov = chain == null ? null : GovernanceConfig.get();
+        if (gov != null && gov.rolesEnabled()) {
+            this.roles = InitiatorRoles.onChain(chain, gov.getInitiatorRegistry());
+        }
+    }
+
+    /** 測試用 */
+    void setInitiatorRoles(InitiatorRoles roles) {
+        this.roles = roles;
     }
 
     /** 測試用：可換上假的鏈與名單（不啟動簽章服務、不設成全域實例） */
@@ -82,6 +94,8 @@ public final class AuthorizationService {
         if (instance != null) {
             return;
         }
+        // 治理合約（提案／投票）與授權無關，有鏈連線就啟用
+        org.gslab.governance.GovernanceClient.init(chain);
         AuthorizationConfig cfg = AuthorizationConfig.load("./env.json");
         AuthorizationService s = new AuthorizationService(cfg, chain);
         instance = s;
@@ -181,6 +195,17 @@ public final class AuthorizationService {
         // 發起設備必須是鏈上登記、未撤銷的設備，且憑據確實是它用 TPM 簽的
         if (!verifySignature(st.initiatorId, st.signingPayload(), st.signature)) {
             return "initiator signature invalid or initiator " + st.describe() + " not registered";
+        }
+        // 發起者角色：鏈上 InitiatorRegistry 要有這台設備＋這個服務（或 "*"），由 Validator 多數決的治理合約登記
+        InitiatorRoles r = roles;
+        if (r != null) {
+            Optional<Boolean> allowed = r.allowed(st.initiatorId, serviceName);
+            if (allowed.isEmpty()) {
+                return "cannot confirm the role of initiator " + st.describe() + " (" + r.source() + " unreachable)";
+            }
+            if (!allowed.get()) {
+                return "initiator " + st.describe() + " has no on-chain role for service " + serviceName;
+            }
         }
         return null;
     }

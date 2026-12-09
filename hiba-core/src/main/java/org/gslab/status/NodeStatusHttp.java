@@ -28,6 +28,9 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import org.gslab.governance.GovernanceClient;
 import org.gslab.sdns.AcctRole;
 import org.gslab.sdns.HiBAInitial;
 import org.gslab.sdns.HiBANetwork;
@@ -83,6 +86,10 @@ public final class NodeStatusHttp {
             boolean dedicated = registry.isEnabled() && !registry.isActing();
             send(ctx, HttpResponseStatus.OK, "application/json; charset=UTF-8",
                     AcctRole.describe(dedicated).toString().getBytes(StandardCharsets.UTF_8));
+            return true;
+        }
+        if (path.equals("/api/gov") || path.startsWith("/api/gov/")) {
+            handleGov(ctx, request, path);
             return true;
         }
         if (path.equals("/api/tasks") || path.startsWith(TASK_PATH_PREFIX)) {
@@ -488,6 +495,37 @@ public final class NodeStatusHttp {
         ApiReply reply = taskApi(request.method(), path, local, TaskTracker.get());
         send(ctx, reply.status(), "application/json; charset=UTF-8",
                 reply.body().toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** 治理 API 會連鏈、送交易（等收據），不能在 Netty event loop 上做；單一執行緒也讓這台的交易依序送出 */
+    private static final ExecutorService GOV_EXECUTOR = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "gov-api");
+        t.setDaemon(true);
+        return t;
+    });
+
+    private static void handleGov(ChannelHandlerContext ctx, FullHttpRequest request, String path) {
+        GovernanceClient gov = GovernanceClient.get();
+        if (gov == null) {
+            send(ctx, HttpResponseStatus.SERVICE_UNAVAILABLE, "application/json; charset=UTF-8",
+                    new JSONObject().put("error", "Blockchain not connected").toString().getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+        boolean local = ctx.channel().remoteAddress() instanceof InetSocketAddress a
+                && a.getAddress() != null
+                && a.getAddress().isLoopbackAddress();
+        String method = request.method().name();
+        String body = request.content().toString(StandardCharsets.UTF_8); // request 在回傳後就會被釋放，先讀出來
+        GOV_EXECUTOR.execute(() -> {
+            GovernanceClient.Reply r;
+            try {
+                r = gov.api(method, path, body, local);
+            } catch (RuntimeException e) {
+                r = new GovernanceClient.Reply(500, new JSONObject().put("error", String.valueOf(e.getMessage())));
+            }
+            send(ctx, HttpResponseStatus.valueOf(r.status()), "application/json; charset=UTF-8",
+                    r.body().toString(2).getBytes(StandardCharsets.UTF_8));
+        });
     }
 
     private static String param(QueryStringDecoder query, String name) {

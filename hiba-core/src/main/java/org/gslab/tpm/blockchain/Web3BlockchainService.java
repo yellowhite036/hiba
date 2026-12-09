@@ -825,6 +825,11 @@ public class Web3BlockchainService implements AutoCloseable {
      * @return 解碼後的回傳值；鏈連不上、斷路器開啟或查詢失敗時為 empty
      */
     @SuppressWarnings("rawtypes")
+    /** 底層連線（治理合約投票時用設備錢包送交易） */
+    public Web3j web3j() {
+        return web3j;
+    }
+
     public Optional<List<Type>> callView(String contractAddress, Function fn) {
         if (contractAddress == null || contractAddress.isBlank() || breaker.isOpen()) {
             return Optional.empty();

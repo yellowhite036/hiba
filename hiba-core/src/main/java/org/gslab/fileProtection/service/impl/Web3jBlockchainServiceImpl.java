@@ -111,7 +111,8 @@ public class Web3jBlockchainServiceImpl implements BlockchainService {
         // Use polling configuration from BlockchainConfig
         // Use FastRawTransactionManager for better nonce management (prevents
         // "replacement transaction underpriced")
-        TransactionManager txManager = new org.web3j.tx.FastRawTransactionManager(
+        // 同一個錢包（設備錢包）也用來投治理票：共用一個交易管理器，nonce 才不會互相撞
+        TransactionManager txManager = org.gslab.util.DeviceWallet.txManager(
                 web3j,
                 credentials,
                 Long.parseLong(config.getNetworkId()),

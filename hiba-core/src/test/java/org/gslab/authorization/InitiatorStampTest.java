@@ -157,6 +157,42 @@ class InitiatorStampTest {
         assertThat(svc.initiatorProblem(forged, rid, "getFile")).contains("signature invalid");
     }
 
+    @Test
+    @DisplayName("發起者角色：鏈上沒有角色就不行，\"*\" 代表全部服務；鏈連不上又沒有快取時無法確認")
+    void initiatorRoles() throws Exception {
+        AuthorizationService svc = service("enforce", "enforce");
+        Map<String, Object> request = request();
+        String rid = request.get("requestId").toString();
+        long now = System.currentTimeMillis();
+        java.util.Set<String> grants = new java.util.HashSet<>(java.util.List.of("I|getFile"));
+        boolean[] chainUp = {true};
+        long[] clock = {now};
+        svc.setInitiatorRoles(new InitiatorRoles(
+                (ek, service) -> chainUp[0]
+                        ? java.util.Optional.of(grants.contains(ek + "|" + service) || grants.contains(ek + "|*"))
+                        : java.util.Optional.empty(),
+                () -> clock[0],
+                "test registry"));
+
+        assertThat(svc.initiatorProblem(stamp("I", request, now), rid, "getFile")).isNull();
+        assertThat(svc.initiatorProblem(stamp("R", request, now), rid, "getFile")).contains("no on-chain role");
+
+        // 鏈離線：快取還在就沿用；沒查過的設備無法確認
+        chainUp[0] = false;
+        clock[0] += InitiatorRoles.CACHE_MS + 1;
+        assertThat(svc.initiatorProblem(stamp("I", request, now), rid, "getFile")).isNull();
+        Map<String, Object> train = request();
+        train.put("serviceName", "trainDeepModel");
+        assertThat(svc.initiatorProblem(stamp("I", train, now), train.get("requestId").toString(), "trainDeepModel"))
+                .contains("unreachable");
+
+        // "*"：全部服務
+        chainUp[0] = true;
+        grants.add("I|*");
+        assertThat(svc.initiatorProblem(stamp("I", train, now), train.get("requestId").toString(), "trainDeepModel"))
+                .isNull();
+    }
+
     // ------------------------------------------------------------------ Validator
 
     @Test

@@ -7,11 +7,16 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.util.HashMap;
+import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.web3j.crypto.Credentials;
 import org.web3j.crypto.ECKeyPair;
 import org.web3j.crypto.Keys;
+import org.web3j.protocol.Web3j;
+import org.web3j.tx.FastRawTransactionManager;
+import org.web3j.tx.response.TransactionReceiptProcessor;
 import org.web3j.utils.Numeric;
 
 /**
@@ -34,6 +39,20 @@ public final class DeviceWallet {
     public static final String FILE_NAME = "device_wallet.key";
 
     private DeviceWallet() {}
+
+    /** 每個錢包位址一個交易管理器：檔案上鏈與治理投票用同一個 nonce 序列，不會互相撞 nonce */
+    private static final Map<String, FastRawTransactionManager> TX_MANAGERS = new HashMap<>();
+
+    /**
+     * 取得這個錢包共用的交易管理器（第一次呼叫時建立；之後的呼叫拿到同一個，參數以第一次為準）。
+     * 同一個錢包的交易都要經過它送出，否則本機記的 nonce 會跟鏈上不一致。
+     */
+    public static synchronized FastRawTransactionManager txManager(
+            Web3j web3j, Credentials credentials, long chainId, TransactionReceiptProcessor receipts) {
+        return TX_MANAGERS.computeIfAbsent(
+                credentials.getAddress().toLowerCase(),
+                k -> new FastRawTransactionManager(web3j, credentials, chainId, receipts));
+    }
 
     /** 讀取 dir 下的錢包；沒有就產生新的 */
     public static synchronized Credentials loadOrCreate(Path dir) throws IOException {
