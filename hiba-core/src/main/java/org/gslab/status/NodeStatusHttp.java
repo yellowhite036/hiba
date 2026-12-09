@@ -31,6 +31,7 @@ import java.util.concurrent.CompletableFuture;
 import org.gslab.sdns.AcctRole;
 import org.gslab.sdns.HiBAInitial;
 import org.gslab.sdns.HiBANetwork;
+import org.gslab.task.TaskTracker;
 import org.json.JSONException;
 import org.json.JSONObject;
 import org.slf4j.Logger;
@@ -82,6 +83,10 @@ public final class NodeStatusHttp {
             boolean dedicated = registry.isEnabled() && !registry.isActing();
             send(ctx, HttpResponseStatus.OK, "application/json; charset=UTF-8",
                     AcctRole.describe(dedicated).toString().getBytes(StandardCharsets.UTF_8));
+            return true;
+        }
+        if (path.equals("/api/tasks") || path.startsWith(TASK_PATH_PREFIX)) {
+            handleTasks(ctx, request, path);
             return true;
         }
         if (HttpMethod.GET.equals(request.method()) && ("/chain".equals(path) || "/chain/".equals(path))) {
@@ -420,6 +425,69 @@ public final class NodeStatusHttp {
         ctx.write(response);
         ctx.write(new DefaultFileRegion(raf.getChannel(), 0, length)); // 傳完後 FileRegion 會關閉檔案
         ctx.writeAndFlush(LastHttpContent.EMPTY_LAST_CONTENT).addListener(ChannelFutureListener.CLOSE);
+    }
+
+    static final String TASK_PATH_PREFIX = "/api/task/";
+
+    record ApiReply(HttpResponseStatus status, JSONObject body) {}
+
+    /**
+     * 任務狀態與取消（每台節點都有，看的是這台自己：它在分派的請求、在執行的任務、最近的紀錄）。
+     * <ul>
+     * <li>GET /api/tasks</li>
+     * <li>GET /api/task/&lt;requestId&gt;</li>
+     * <li>POST /api/task/&lt;requestId&gt;/cancel：只接受本機（和 8092 送任務一樣），broker 停止等待；
+     *     已在執行節點上跑的程式不會被中斷，之後回來的結果會被丟掉</li>
+     * </ul>
+     */
+    static ApiReply taskApi(HttpMethod method, String path, boolean localCaller, TaskTracker tracker) {
+        if ("/api/tasks".equals(path)) {
+            if (!HttpMethod.GET.equals(method)) {
+                return new ApiReply(HttpResponseStatus.METHOD_NOT_ALLOWED, new JSONObject().put("error", "GET only"));
+            }
+            return new ApiReply(HttpResponseStatus.OK, tracker.toJson().put("node", String.valueOf(HiBAInitial.nodeName)));
+        }
+        String rest = path.substring(TASK_PATH_PREFIX.length());
+        boolean cancel = rest.endsWith("/cancel");
+        String id = URLDecoder.decode(cancel ? rest.substring(0, rest.length() - "/cancel".length()) : rest,
+                StandardCharsets.UTF_8);
+        if (id.isBlank() || id.contains("/")) {
+            return new ApiReply(HttpResponseStatus.NOT_FOUND, new JSONObject().put("error", "Unknown path"));
+        }
+        if (!cancel) {
+            if (!HttpMethod.GET.equals(method)) {
+                return new ApiReply(HttpResponseStatus.METHOD_NOT_ALLOWED, new JSONObject().put("error", "GET only"));
+            }
+            JSONObject found = tracker.find(id);
+            return found == null
+                    ? new ApiReply(HttpResponseStatus.NOT_FOUND,
+                            new JSONObject().put("error", "Unknown request on this node").put("requestId", id))
+                    : new ApiReply(HttpResponseStatus.OK, found);
+        }
+        if (!HttpMethod.POST.equals(method)) {
+            return new ApiReply(HttpResponseStatus.METHOD_NOT_ALLOWED, new JSONObject().put("error", "POST only"));
+        }
+        if (!localCaller) {
+            return new ApiReply(HttpResponseStatus.FORBIDDEN,
+                    new JSONObject().put("error", "Cancel is only accepted from this machine (localhost)"));
+        }
+        TaskTracker.CancelResult r = tracker.requestCancel(id);
+        if (r == TaskTracker.CancelResult.UNKNOWN) {
+            return new ApiReply(HttpResponseStatus.NOT_FOUND,
+                    new JSONObject().put("error", "Not running or queued on this node").put("requestId", id));
+        }
+        logger.atWarn().log("Task cancel requested: {} ({})", id, r.name().toLowerCase());
+        return new ApiReply(HttpResponseStatus.ACCEPTED,
+                new JSONObject().put("requestId", id).put("cancel", r.name().toLowerCase()));
+    }
+
+    private static void handleTasks(ChannelHandlerContext ctx, FullHttpRequest request, String path) {
+        boolean local = ctx.channel().remoteAddress() instanceof InetSocketAddress a
+                && a.getAddress() != null
+                && a.getAddress().isLoopbackAddress();
+        ApiReply reply = taskApi(request.method(), path, local, TaskTracker.get());
+        send(ctx, reply.status(), "application/json; charset=UTF-8",
+                reply.body().toString().getBytes(StandardCharsets.UTF_8));
     }
 
     private static String param(QueryStringDecoder query, String name) {

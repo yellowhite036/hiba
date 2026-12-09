@@ -103,6 +103,10 @@ public class App {
         // Initialize distribute thread (but don't start yet)
         AtomicInteger distributeNodes = new AtomicInteger(0);
         distributeThread = initializeDistributeThread(distributeNodes);
+        // /api/tasks、取消：佇列中還沒輪到的請求
+        org.gslab.task.TaskTracker.get().setQueueSupplier(() -> requestQueue.stream()
+                .map(m -> String.valueOf(m.get("requestId")))
+                .toList());
 
         // 節點狀態頁：broker 送狀態報告時附上本機與下層節點的資源摘要
         if (network instanceof HiBANetwork hibaNetwork) {

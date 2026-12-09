@@ -29,6 +29,7 @@ import org.gslab.model.RequestId;
 import org.gslab.sdns.FileTransferClient;
 import org.gslab.sdns.HiBAInitial;
 import org.gslab.sdns.HiBANetwork;
+import org.gslab.task.TaskTracker;
 import org.json.JSONObject;
 
 /**
@@ -182,7 +183,19 @@ public class ServerChannelHandlers {
                     .log("Received TaskFinishMessage");
             String clientName = network.getClients().get(ctx.channel()).getKey();
             if (clientName != null) {
-                taskResultList.put(clientName, msg.getAttachment());
+                Map<String, Object> result = msg.getAttachment();
+                Object resultRequestId = result == null ? null : result.get("requestId");
+                boolean success = result != null && !Boolean.FALSE.equals(result.get("success"));
+                // 逾時或取消後才回來的結果：不能算進目前（或下一個）請求
+                if (!TaskTracker.get().acceptResult(clientName, resultRequestId, success)) {
+                    log.atWarn()
+                            .addKeyValue("clientName", clientName)
+                            .addKeyValue("resultRequestId", resultRequestId)
+                            .addKeyValue("currentRequestId", TaskTracker.get().currentRequestId())
+                            .log("Dropped late task result (request already timed out, cancelled or finished)");
+                    return;
+                }
+                taskResultList.put(clientName, result);
                 log.atInfo().addKeyValue("clientName", clientName).log("Client task completed");
                 log.atDebug()
                         .addKeyValue("clientName", clientName)

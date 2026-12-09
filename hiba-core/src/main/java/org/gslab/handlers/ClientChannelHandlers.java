@@ -23,6 +23,8 @@ import org.gslab.model.TaskAssignment;
 import org.gslab.mService.multicast.MulticastController;
 import org.gslab.sdns.HiBAInitial;
 import org.gslab.task.TaskDataAdapter;
+import org.gslab.task.TaskFailure;
+import org.gslab.task.TaskTracker;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -243,22 +245,9 @@ public class ClientChannelHandlers {
          */
         private static Map<String, Object> rejectionResult(TaskStartMessage msg, String reason) {
             Map<String, Object> info = msg.getTaskInformation();
-            Map<String, Object> r = new java.util.HashMap<>();
-            r.put("requestName", msg.getRequestName());
-            if (msg.getRequestId() != null) {
-                r.put("requestId", msg.getRequestId().toString());
-            }
-            if (info != null && info.get("serviceName") instanceof String svc) {
-                r.put("serviceName", svc);
-            }
-            r.put("nodeName", HiBAInitial.nodeName);
-            r.put("success", false);
-            r.put("state", false);
-            r.put("transferred", false);
-            r.put("authorizationRejected", true);
-            r.put("errorMessage", "Unauthorized: " + reason);
-            r.put("error", "Unauthorized: " + reason);
-            return r;
+            String svc = info != null && info.get("serviceName") instanceof String s ? s : null;
+            return TaskFailure.of(msg.getRequestName(), msg.getRequestId(), svc, HiBAInitial.nodeName,
+                    "Unauthorized: " + reason, "authorizationRejected");
         }
 
         private void handleWorkerNode(ChannelHandlerContext ctx, TaskStartMessage msg) {
@@ -266,17 +255,24 @@ public class ClientChannelHandlers {
                     .addKeyValue("requestId", msg.getRequestId())
                     .log("This node is a worker (no clients). Submitting task for execution.");
 
-            taskExecutor.submit(() -> {
-                RequestId requestId = msg.getRequestId();
+            RequestId requestId = msg.getRequestId();
+            String trackId = requestId == null ? null : requestId.toString();
+            Map<String, Object> taskInformationMap = msg.getTaskInformation();
+            String serviceHint = taskInformationMap != null && taskInformationMap.get("serviceName") instanceof String s
+                    ? s
+                    : null;
+            TaskTracker.get().workerStart(trackId, msg.getRequestName(), serviceHint);
 
-                Map<String, Object> taskInformationMap = msg.getTaskInformation();
-                TaskAssignment taskAssignment = TaskDataAdapter.mapToTaskAssignment(taskInformationMap);
-
-                String requestName = taskAssignment.getRequestName();
-                String serviceName = taskAssignment.getServiceName();
-                int tier = taskAssignment.getTier();
-
+            // 不論成功、找不到服務或執行出錯，都一定要回 TaskFinishMessage，broker 才不用等到逾時
+            Runnable task = () -> {
+                String requestName = msg.getRequestName();
+                String serviceName = serviceHint;
                 try {
+                    TaskAssignment taskAssignment = TaskDataAdapter.mapToTaskAssignment(taskInformationMap);
+                    requestName = taskAssignment.getRequestName();
+                    serviceName = taskAssignment.getServiceName();
+                    int tier = taskAssignment.getTier();
+
                     logger.atDebug()
                             .addKeyValue("requestId", requestId)
                             .addKeyValue("requestName", requestName)
@@ -297,6 +293,8 @@ public class ClientChannelHandlers {
                                 .addKeyValue("serviceName", serviceName)
                                 .addKeyValue("requestName", requestName)
                                 .log("Service not found for task. Cannot execute.");
+                        replyFailure(ctx, msg, requestName, serviceName,
+                                "Service not found on " + HiBAInitial.nodeName + ": " + serviceName, "serviceNotFound");
                         return;
                     }
 
@@ -311,6 +309,11 @@ public class ClientChannelHandlers {
                             .addKeyValue("task", requestName)
                             .addKeyValue("service", serviceName)
                             .log("end task");
+                    if (taskResult == null) {
+                        replyFailure(ctx, msg, requestName, serviceName,
+                                "Executor returned no result on " + HiBAInitial.nodeName, "executionFailed");
+                        return;
+                    }
                     logger.atDebug()
                             .addKeyValue("requestId", requestId)
                             .addKeyValue("requestName", requestName)
@@ -323,15 +326,35 @@ public class ClientChannelHandlers {
                             .addKeyValue("requestName", requestName)
                             .log("Sending TaskFinishMessage");
                     ctx.channel().writeAndFlush(new TaskFinishMessage(taskResult));
-                } catch (Exception e) {
+                    TaskTracker.get().workerEnd(trackId, !Boolean.FALSE.equals(taskResult.get("success")), null);
+                } catch (Throwable e) {
                     logger.atError()
                             .addKeyValue("requestId", requestId)
                             .addKeyValue("requestName", requestName)
                             .addKeyValue("serviceName", serviceName)
                             .setCause(e)
                             .log("Task execution failed.");
+                    replyFailure(ctx, msg, requestName, serviceName,
+                            "Task execution failed on " + HiBAInitial.nodeName + ": " + e, "executionFailed");
                 }
-            });
+            };
+            try {
+                taskExecutor.submit(task);
+            } catch (java.util.concurrent.RejectedExecutionException e) {
+                logger.atError().addKeyValue("requestId", requestId).log("Task executor rejected the task");
+                replyFailure(ctx, msg, msg.getRequestName(), serviceHint,
+                        "Task executor unavailable on " + HiBAInitial.nodeName, "executionFailed");
+            }
+        }
+
+        /** 回給 broker 的失敗結果，並結束這個任務的執行紀錄 */
+        private static void replyFailure(
+                ChannelHandlerContext ctx, TaskStartMessage msg, String requestName, String serviceName, String reason,
+                String flag) {
+            ctx.channel().writeAndFlush(new TaskFinishMessage(
+                    TaskFailure.of(requestName, msg.getRequestId(), serviceName, HiBAInitial.nodeName, reason, flag)));
+            TaskTracker.get().workerEnd(
+                    msg.getRequestId() == null ? null : msg.getRequestId().toString(), false, reason);
         }
 
         private void handleSubBrokerNode(ChannelHandlerContext ctx, TaskStartMessage msg) {

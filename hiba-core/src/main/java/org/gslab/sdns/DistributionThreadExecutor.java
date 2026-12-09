@@ -9,6 +9,9 @@ import java.util.Map.Entry;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
+import java.util.function.IntSupplier;
+import java.util.function.LongSupplier;
 import java.util.stream.Collectors;
 import org.gslab.Distributor;
 import org.gslab.Executor;
@@ -22,6 +25,9 @@ import org.gslab.model.RequestId;
 import org.gslab.model.TaskAssignment;
 import org.gslab.model.TaskRequest;
 import org.gslab.task.TaskDataAdapter;
+import org.gslab.task.TaskFailure;
+import org.gslab.task.TaskTimeouts;
+import org.gslab.task.TaskTracker;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -47,6 +53,10 @@ public class DistributionThreadExecutor implements Runnable {
 
     private Distributor distributor = null;
     private Boolean reassignTask = false;
+
+    /** 這個請求最後的結果（記在 TaskTracker） */
+    private TaskTracker.State outcome;
+    private String outcomeNote;
 
     // Callback to get service from App
     private final ServiceProvider serviceProvider;
@@ -170,18 +180,51 @@ public class DistributionThreadExecutor implements Runnable {
                 .addKeyValue("serviceName", serviceName)
                 .log("Processing request");
 
+        String trackId = String.valueOf(requestId);
+        TaskTracker tracker = TaskTracker.get();
+
+        // 上一個請求裡斷線節點留下的任務不能帶進這個請求（以前會被當成這個請求第一輪的工作）
+        synchronized (failedTaskList) {
+            failedTaskList.clear();
+        }
+        reassignTask = false;
+
+        if (tracker.consumeCancel(trackId)) {
+            logger.atWarn().addKeyValue("requestId", requestId).log("Request cancelled while queued; skipped");
+            failRequest(requestId, "Cancelled before start");
+            tracker.record(trackId, requestName, serviceName, TaskTracker.State.CANCELLED, "Cancelled while queued");
+            return;
+        }
+
         if (network.getClients().isEmpty()) {
             handleNoClients(requestId);
+            tracker.record(trackId, requestName, serviceName, TaskTracker.State.FAILED, "No connected nodes");
             return;
         }
 
         HiBAService service = serviceProvider.getService(serviceName);
         if (service == null) {
-            handleServiceNotFound(serviceName, requestId);
+            logger.atError()
+                    .addKeyValue("requestId", requestId)
+                    .addKeyValue("serviceName", serviceName)
+                    .log("Service not found");
+            failRequest(requestId, "Service not found: " + serviceName);
+            tracker.record(trackId, requestName, serviceName, TaskTracker.State.FAILED, "Service not found");
             return;
         }
 
-        distributeAndExecute(request, service);
+        tracker.begin(trackId, requestName, serviceName, TaskTimeouts.get().timeoutMs(serviceName));
+        outcome = TaskTracker.State.DONE;
+        outcomeNote = null;
+        try {
+            distributeAndExecute(request, service);
+        } catch (Exception e) {
+            outcome = TaskTracker.State.FAILED;
+            outcomeNote = e.toString();
+            throw e;
+        } finally {
+            tracker.finish(trackId, outcome, outcomeNote);
+        }
     }
 
     private void handleNoClients(RequestId requestId) {
@@ -212,17 +255,13 @@ public class DistributionThreadExecutor implements Runnable {
         }
     }
 
-    private void handleServiceNotFound(String serviceName, RequestId requestId) {
-        logger.atError()
-                .addKeyValue("requestId", requestId)
-                .addKeyValue("serviceName", serviceName)
-                .log("Service not found");
-
+    /** 不分派就結束的請求：直接回失敗給請求端 */
+    private void failRequest(RequestId requestId, String message) {
         if (requestManager.hasRequest(requestId)) {
             RequestContext ctx = requestManager.getRequest(requestId);
             if (ctx != null && ctx.originChannel != null) {
                 Map<String, Object> failedResult = new HashMap<>();
-                failedResult.put("error", "Service not found: " + serviceName);
+                failedResult.put("error", message);
                 failedResult.put("success", false);
                 ctx.originChannel.writeAndFlush(new RequestFinishMessage(failedResult));
                 requestManager.removeRequest(requestId);
@@ -351,6 +390,7 @@ public class DistributionThreadExecutor implements Runnable {
                         // M1：附上多個 Validator 簽署的授權憑證（mode=off 時不做事）
                         AuthorizationService.get().attach(taskMap, nodeName, requestId, requestName, serviceName);
                         clientChannel.writeAndFlush(new TaskStartMessage(requestName, requestId, taskMap));
+                        TaskTracker.get().assigned(String.valueOf(requestId), nodeName);
                     } else {
                         logger.atDebug()
                                 .addKeyValue("requestId", requestId)
@@ -388,7 +428,15 @@ public class DistributionThreadExecutor implements Runnable {
                         .log("Task distributed to nodes details");
             }
 
-            waitForTaskResults(requestId);
+            String stop = waitForTaskResults(requestId, requestName, serviceName);
+            if (STOP_TIMEOUT.equals(stop)) {
+                outcome = TaskTracker.State.TIMEOUT;
+                outcomeNote = "Some nodes did not reply in time";
+            } else if (STOP_CANCELLED.equals(stop)) {
+                outcome = TaskTracker.State.CANCELLED;
+                outcomeNote = "Cancelled";
+            }
+            TaskTracker.get().state(String.valueOf(requestId), TaskTracker.State.MERGING);
 
             logger.atInfo().addKeyValue("requestId", requestId).log("Merge node execution results");
             logger.atDebug()
@@ -411,6 +459,10 @@ public class DistributionThreadExecutor implements Runnable {
             taskDistributeList.clear();
             taskResultList.clear();
 
+            if (STOP_CANCELLED.equals(stop)) {
+                logger.atWarn().addKeyValue("requestId", requestId).log("Request cancelled; no further rounds");
+                break;
+            }
         } while (distributor.hasMoreRound() || reassignTask);
 
         logger.atDebug()
@@ -453,6 +505,7 @@ public class DistributionThreadExecutor implements Runnable {
                     .addKeyValue("localTask", localTask)
                     .log("Local task distributed");
             taskDistributeList.put(HiBAInitial.nodeName, localTaskCompatMap);
+            TaskTracker.get().assigned(String.valueOf(requestId), HiBAInitial.nodeName);
             logger.atDebug()
                     .addKeyValue("requestId", requestId)
                     .addKeyValue("requestName", requestName)
@@ -473,7 +526,26 @@ public class DistributionThreadExecutor implements Runnable {
                         .addKeyValue("requestId", requestIdForTask)
                         .addKeyValue("requestName", requestName)
                         .log("Local task execution started");
-                Map<String, Object> localResult = executor.brokerExecute(localTaskCompatMap);
+                String localId = requestIdForTask == null ? String.valueOf(requestId) : requestIdForTask.toString();
+                Map<String, Object> localResult;
+                try {
+                    localResult = executor.brokerExecute(localTaskCompatMap);
+                    if (localResult == null) {
+                        localResult = TaskFailure.of(requestName, localId, serviceName, HiBAInitial.nodeName,
+                                "Local executor returned no result", "executionFailed");
+                    }
+                } catch (Throwable e) {
+                    logger.atError().addKeyValue("requestId", requestIdForTask).setCause(e).log("Local task failed");
+                    localResult = TaskFailure.of(requestName, localId, serviceName, HiBAInitial.nodeName,
+                            "Local task failed: " + e, "executionFailed");
+                }
+                boolean ok = !Boolean.FALSE.equals(localResult.get("success"));
+                if (!TaskTracker.get().acceptResult(HiBAInitial.nodeName, localId, ok)) {
+                    logger.atWarn()
+                            .addKeyValue("requestId", requestIdForTask)
+                            .log("Dropped late local task result (request already timed out, cancelled or finished)");
+                    return;
+                }
                 taskResultList.put(HiBAInitial.nodeName, localResult);
                 logger.atInfo().addKeyValue("requestId", requestIdForTask).log("Local task execution ended");
                 logger.atDebug()
@@ -490,38 +562,115 @@ public class DistributionThreadExecutor implements Runnable {
         }
     }
 
-    private void waitForTaskResults(RequestId requestId) throws InterruptedException {
-        boolean printCtrl = false;
-        logger.atDebug()
+    static final String STOP_TIMEOUT = "timeout";
+    static final String STOP_CANCELLED = "cancelled";
+    static final long POLL_MS = 1000;
+
+    @FunctionalInterface
+    interface Sleeper {
+        void sleep(long ms) throws InterruptedException;
+    }
+
+    /**
+     * 等這一輪的結果。以前沒有時限：節點在線但不回 TaskFinishMessage，broker 就永遠卡在這裡，
+     * 之後的請求全部排隊（佇列滿 10 個後新的請求直接被拒）。
+     *
+     * @return null（都回來了）、{@link #STOP_TIMEOUT} 或 {@link #STOP_CANCELLED}；沒回來的節點已填入失敗結果
+     */
+    private String waitForTaskResults(RequestId requestId, String requestName, String serviceName)
+            throws InterruptedException {
+        String trackId = String.valueOf(requestId);
+        long timeoutMs = TaskTimeouts.get().timeoutMs(serviceName);
+        long deadline = timeoutMs > 0 ? System.currentTimeMillis() + timeoutMs : 0;
+        TaskTracker.get().roundDeadline(trackId, deadline);
+        logger.atInfo()
                 .addKeyValue("requestId", requestId)
                 .addKeyValue("distributed", taskDistributeList.size())
                 .addKeyValue("results", taskResultList.size())
+                .addKeyValue("timeoutSec", timeoutMs / 1000)
                 .log("Waiting for task results");
 
-        while (taskDistributeList.size() > taskResultList.size()) {
-            ArrayList<String> taskDistributeNodeNames = new ArrayList<>(taskDistributeList.keySet());
-            ArrayList<String> nowAliveNodeNames = network.getClients().values().stream()
-                    .map(Entry::getKey)
-                    .collect(Collectors.toCollection(ArrayList::new));
-            nowAliveNodeNames.add(HiBAInitial.nodeName);
+        String stop = awaitResults(
+                taskDistributeList::size,
+                taskResultList::size,
+                deadline,
+                () -> TaskTracker.get().isCancelRequested(trackId),
+                () -> checkDisconnectedNodes(requestId),
+                System::currentTimeMillis,
+                Thread::sleep);
+        if (stop == null) {
+            return null;
+        }
 
-            taskDistributeNodeNames.removeAll(nowAliveNodeNames);
-
-            if (!taskDistributeNodeNames.isEmpty()) {
+        boolean cancelled = STOP_CANCELLED.equals(stop);
+        String reason = cancelled
+                ? "Cancelled by request"
+                : "Timed out after " + (timeoutMs / 1000) + " s (node did not reply)";
+        String flag = cancelled ? "cancelled" : "timedOut";
+        for (String node : new ArrayList<>(taskDistributeList.keySet())) {
+            if (!taskResultList.containsKey(node)) {
+                TaskTracker.get().nodeOutcome(trackId, node, stop);
+                taskResultList.putIfAbsent(
+                        node, TaskFailure.of(requestName, trackId, serviceName, node, reason, flag));
                 logger.atWarn()
                         .addKeyValue("requestId", requestId)
-                        .addKeyValue("disconnectedNodes", taskDistributeNodeNames)
-                        .log("Nodes disconnected during computation");
-                for (String name : taskDistributeNodeNames) {
-                    nodeDisconnectHandler.handleNodeDisconnect(name);
-                }
+                        .addKeyValue("nodeName", node)
+                        .log(cancelled
+                                ? "Request cancelled; node result recorded as cancelled"
+                                : "Node did not reply in time; recorded as failed (" + reason + ")");
             }
+        }
+        return stop;
+    }
 
-            if (!printCtrl) {
-                logger.atInfo().addKeyValue("requestId", requestId).log("Waiting for task results");
-                printCtrl = true;
+    private void checkDisconnectedNodes(RequestId requestId) {
+        ArrayList<String> taskDistributeNodeNames = new ArrayList<>(taskDistributeList.keySet());
+        ArrayList<String> nowAliveNodeNames = network.getClients().values().stream()
+                .map(Entry::getKey)
+                .collect(Collectors.toCollection(ArrayList::new));
+        nowAliveNodeNames.add(HiBAInitial.nodeName);
+
+        taskDistributeNodeNames.removeAll(nowAliveNodeNames);
+
+        if (!taskDistributeNodeNames.isEmpty()) {
+            logger.atWarn()
+                    .addKeyValue("requestId", requestId)
+                    .addKeyValue("disconnectedNodes", taskDistributeNodeNames)
+                    .log("Nodes disconnected during computation");
+            for (String name : taskDistributeNodeNames) {
+                nodeDisconnectHandler.handleNodeDisconnect(name);
             }
-            Thread.sleep(1000);
+        }
+    }
+
+    /**
+     * 等到結果數量追上分派數量，或時間到（deadline 0 表示不限時）、或被取消。
+     *
+     * @param eachPoll 每次檢查前執行（偵測斷線的節點，會讓分派數量變少）
+     */
+    static String awaitResults(
+            IntSupplier distributed,
+            IntSupplier results,
+            long deadline,
+            BooleanSupplier cancelled,
+            Runnable eachPoll,
+            LongSupplier clock,
+            Sleeper sleeper)
+            throws InterruptedException {
+        while (true) {
+            eachPoll.run();
+            if (distributed.getAsInt() <= results.getAsInt()) {
+                return null;
+            }
+            if (cancelled.getAsBoolean()) {
+                return STOP_CANCELLED;
+            }
+            long now = clock.getAsLong();
+            if (deadline > 0 && now >= deadline) {
+                return STOP_TIMEOUT;
+            }
+            long wait = deadline > 0 ? Math.max(1, Math.min(POLL_MS, deadline - now)) : POLL_MS;
+            sleeper.sleep(wait);
         }
     }
 
