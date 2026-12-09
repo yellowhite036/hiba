@@ -44,6 +44,11 @@ public final class AuthorizationConfig {
     private final List<String> allowedServices;
     private final Transport signTransport;
     private final String domainId;
+    private final Mode initiatorCheck;
+    private final int initiatorMaxAgeSeconds;
+
+    /** 發起憑據最長可用多久（trainDeepModel 的多輪分派可能超過 1 小時） */
+    static final int DEFAULT_INITIATOR_MAX_AGE_SEC = 7200;
 
     private AuthorizationConfig(
             Mode mode,
@@ -53,7 +58,9 @@ public final class AuthorizationConfig {
             int signTimeoutMs,
             List<String> allowedServices,
             Transport signTransport,
-            String domainId) {
+            String domainId,
+            Mode initiatorCheck,
+            int initiatorMaxAgeSeconds) {
         this.mode = mode;
         this.validatorRegistry = validatorRegistry;
         this.validatorPort = validatorPort;
@@ -62,10 +69,16 @@ public final class AuthorizationConfig {
         this.allowedServices = List.copyOf(allowedServices);
         this.signTransport = signTransport;
         this.domainId = domainId;
+        // 發起者檢查不會比整體授權更嚴：mode=log 時最多只記錄
+        Mode ic = mode == Mode.OFF ? Mode.OFF : initiatorCheck;
+        this.initiatorCheck = mode == Mode.LOG && ic == Mode.ENFORCE ? Mode.LOG : ic;
+        this.initiatorMaxAgeSeconds = initiatorMaxAgeSeconds;
     }
 
     public static AuthorizationConfig off() {
-        return new AuthorizationConfig(Mode.OFF, "", 8095, 300, 3000, List.of(), Transport.NETTY, "");
+        return new AuthorizationConfig(
+                Mode.OFF, "", 8095, 300, 3000, List.of(), Transport.NETTY, "", Mode.OFF,
+                DEFAULT_INITIATOR_MAX_AGE_SEC);
     }
 
     public static AuthorizationConfig load(String envJsonPath) {
@@ -94,6 +107,13 @@ public final class AuthorizationConfig {
                 log.warn("[Auth] Unknown Authorization.signTransport '{}', using netty", a.optString("signTransport"));
                 transport = Transport.NETTY;
             }
+            Mode initiatorCheck;
+            try {
+                initiatorCheck = Mode.valueOf(a.optString("initiatorCheck", "log").trim().toUpperCase());
+            } catch (IllegalArgumentException e) {
+                log.warn("[Auth] Unknown Authorization.initiatorCheck '{}', using log", a.optString("initiatorCheck"));
+                initiatorCheck = Mode.LOG;
+            }
             List<String> allowed = new ArrayList<>();
             JSONArray arr = a.optJSONArray("allowedServices");
             if (arr != null) {
@@ -112,7 +132,9 @@ public final class AuthorizationConfig {
                     Math.max(500, a.optInt("signTimeoutMs", 3000)),
                     allowed,
                     transport,
-                    a.optString("domainId", "").trim());
+                    a.optString("domainId", "").trim(),
+                    initiatorCheck,
+                    Math.max(60, a.optInt("initiatorMaxAgeSec", DEFAULT_INITIATOR_MAX_AGE_SEC)));
         } catch (Exception e) {
             log.warn("[Auth] Cannot read Authorization config from {}: {}, using off", envJsonPath, e.getMessage());
             return off();
@@ -152,6 +174,18 @@ public final class AuthorizationConfig {
         return signTransport;
     }
 
+    /**
+     * 發起者檢查（env.json Authorization.initiatorCheck，預設 log）：任務要帶發起設備 TPM 簽的發起憑據。
+     * 不會比 mode 更嚴（mode=log 時這裡最多是 LOG）。
+     */
+    public Mode getInitiatorCheck() {
+        return initiatorCheck;
+    }
+
+    public int getInitiatorMaxAgeSeconds() {
+        return initiatorMaxAgeSeconds;
+    }
+
     /** 空的代表不限制服務 */
     public List<String> getAllowedServices() {
         return allowedServices;
@@ -162,6 +196,7 @@ public final class AuthorizationConfig {
         return "mode=" + mode + ", validatorRegistry=" + validatorRegistry + ", validatorPort=" + validatorPort
                 + ", certTtlSeconds=" + certTtlSeconds + ", signTimeoutMs=" + signTimeoutMs
                 + ", allowedServices=" + allowedServices + ", signTransport=" + signTransport
-                + (domainId.isEmpty() ? "" : ", domainId=" + domainId);
+                + (domainId.isEmpty() ? "" : ", domainId=" + domainId)
+                + ", initiatorCheck=" + initiatorCheck + ", initiatorMaxAgeSec=" + initiatorMaxAgeSeconds;
     }
 }

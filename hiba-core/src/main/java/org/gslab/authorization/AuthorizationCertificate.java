@@ -42,6 +42,11 @@ public final class AuthorizationCertificate {
     int requiredThreshold;
     String requesterSignature = "";
     final List<ValidatorSignature> signatures = new ArrayList<>();
+    /**
+     * 發起憑據：只在 broker 請 Validator 簽章時一起送過去（{@link #toRequestJson}），不在被簽內容、也不在 {@link #toMap}。
+     * 它和任務的綁定靠任務 Map 裡的同一份憑據（taskDigest 涵蓋）。
+     */
+    InitiatorStamp initiator;
 
     public record ValidatorSignature(String validatorId, String signature) {}
 
@@ -184,6 +189,9 @@ public final class AuthorizationCertificate {
                 j.put(k, v);
             }
         });
+        if (initiator != null) {
+            j.put(InitiatorStamp.KEY, new JSONObject(initiator.toMap()));
+        }
         return j;
     }
 
@@ -194,7 +202,9 @@ public final class AuthorizationCertificate {
             m.put(k, v instanceof JSONArray a ? a.toList() : v);
         }
         m.remove("signatures");
-        return fromMap(m);
+        AuthorizationCertificate c = fromMap(m);
+        c.initiator = InitiatorStamp.fromObject(j.opt(InitiatorStamp.KEY));
+        return c;
     }
 
     private static String str(Object o) {

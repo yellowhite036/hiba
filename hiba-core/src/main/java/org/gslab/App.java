@@ -533,6 +533,8 @@ public class App {
         }
 
         Map<String, Object> requestInformation = TaskDataAdapter.taskRequestToMap(taskRequest);
+        // M1 第二版：發起憑據（這台設備用 TPM 簽「我發起了這個請求」），Validator 和執行節點會檢查
+        org.gslab.authorization.AuthorizationService.get().stampInitiator(requestInformation);
         logger.atDebug()
                 .addKeyValue("requestId", requestId)
                 .addKeyValue("requestName", requestName)

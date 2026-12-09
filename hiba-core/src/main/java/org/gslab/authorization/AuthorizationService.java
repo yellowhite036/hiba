@@ -128,6 +128,64 @@ public final class AuthorizationService {
     }
 
     // =====================================================================
+    // 發起端：請求要送給 broker 前，用本機 TPM 簽發起憑據
+    // =====================================================================
+
+    /**
+     * 在請求裡放進發起憑據（{@link InitiatorStamp#KEY}）。只在請求要交給別台處理時呼叫（本機就能處理的不經過其他節點）。
+     * 失敗不會丟例外，只是不附憑據（initiatorCheck=enforce 的 Validator 會拒簽）。
+     */
+    public void stampInitiator(Map<String, Object> request) {
+        if (request == null || config.getInitiatorCheck() == AuthorizationConfig.Mode.OFF) {
+            return;
+        }
+        TPMService tpm = HiBAInitial.tpmService;
+        if (tpm == null) {
+            log.warn("[Auth] No TPM service, request sent without initiator stamp");
+            return;
+        }
+        try {
+            InitiatorStamp st = InitiatorStamp.create(
+                    tpm.getEKFingerprint(), String.valueOf(HiBAInitial.nodeName), request, System.currentTimeMillis(),
+                    tpm::sign);
+            request.put(InitiatorStamp.KEY, st.toMap());
+            log.info("[Auth] Request {} stamped by initiator {}", st.requestId, st.describe());
+        } catch (Exception e) {
+            log.warn("[Auth] Cannot sign initiator stamp: {}", e.getMessage());
+        }
+    }
+
+    /**
+     * 發起憑據有什麼問題（Validator 簽章前、執行節點執行前都檢查）。
+     *
+     * @return null 表示沒問題
+     */
+    String initiatorProblem(InitiatorStamp st, String requestId, String serviceName) {
+        if (st == null) {
+            return "no initiator stamp";
+        }
+        if (!st.requestId.equals(requestId)) {
+            return "stamp is for request " + st.requestId + ", not " + requestId;
+        }
+        if (!st.serviceName.equals(serviceName)) {
+            return "stamp is for service " + st.serviceName + ", not " + serviceName;
+        }
+        long now = System.currentTimeMillis();
+        if (st.issuedAt > now + CLOCK_SKEW_MS) {
+            return "stamp issuedAt is in the future";
+        }
+        long age = now - st.issuedAt;
+        if (age > config.getInitiatorMaxAgeSeconds() * 1000L) {
+            return "stamp too old (" + age / 1000 + " s, max " + config.getInitiatorMaxAgeSeconds() + " s)";
+        }
+        // 發起設備必須是鏈上登記、未撤銷的設備，且憑據確實是它用 TPM 簽的
+        if (!verifySignature(st.initiatorId, st.signingPayload(), st.signature)) {
+            return "initiator signature invalid or initiator " + st.describe() + " not registered";
+        }
+        return null;
+    }
+
+    // =====================================================================
     // Broker 端：分派任務前收集簽章
     // =====================================================================
 
@@ -162,6 +220,7 @@ public final class AuthorizationService {
             cert.requestName = String.valueOf(requestName);
             cert.serviceName = String.valueOf(serviceName);
             cert.taskDigest = AuthorizationCertificate.taskDigest(taskMap);
+            cert.initiator = InitiatorStamp.fromObject(taskMap.get(InitiatorStamp.KEY));
             cert.nonce = UUID.randomUUID().toString();
             cert.issuedAt = now;
             cert.expiresAt = now + config.getCertTtlSeconds() * 1000L;
@@ -349,6 +408,21 @@ public final class AuthorizationService {
         if (!verifySignature(cert.requesterId, payload, cert.requesterSignature)) {
             throw new Rejection("requester signature invalid or requester not registered");
         }
+        String initiatorNote = "";
+        AuthorizationConfig.Mode ic = config.getInitiatorCheck();
+        if (ic != AuthorizationConfig.Mode.OFF) {
+            String problem = initiatorProblem(cert.initiator, cert.requestId, cert.serviceName);
+            if (problem == null) {
+                initiatorNote = ", initiator " + cert.initiator.describe();
+            } else if (ic == AuthorizationConfig.Mode.ENFORCE) {
+                throw new Rejection("initiator check failed: " + problem);
+            } else {
+                log.warn(
+                        "[Auth] Initiator check failed for certificate {} (initiatorCheck=log, still signing): {}",
+                        cert.shortId(), problem);
+                initiatorNote = ", initiator unverified";
+            }
+        }
         purge(signedNonces);
         if (signedNonces.putIfAbsent(cert.nonce, cert.expiresAt + CLOCK_SKEW_MS) != null) {
             throw new Rejection("nonce already signed (replay)");
@@ -356,8 +430,8 @@ public final class AuthorizationService {
         try {
             String sig = Base64.getEncoder().encodeToString(tpm.sign(payload));
             log.info(
-                    "[Auth] Signed certificate {} from {} for {} ({})",
-                    cert.shortId(), cert.requesterNode, cert.targetNode, cert.serviceName);
+                    "[Auth] Signed certificate {} from {} for {} ({}){}",
+                    cert.shortId(), cert.requesterNode, cert.targetNode, cert.serviceName, initiatorNote);
             return sig;
         } catch (Exception e) {
             signedNonces.remove(cert.nonce);
@@ -432,6 +506,20 @@ public final class AuthorizationService {
         if (!verifySignature(cert.requesterId, payload, cert.requesterSignature)) {
             return new Verdict(false, "requester signature invalid or requester not registered", 0, required);
         }
+        String initiatorNote = "";
+        AuthorizationConfig.Mode ic = config.getInitiatorCheck();
+        if (ic != AuthorizationConfig.Mode.OFF) {
+            InitiatorStamp st = InitiatorStamp.fromObject(taskMap.get(InitiatorStamp.KEY));
+            String problem = initiatorProblem(st, cert.requestId, cert.serviceName);
+            if (problem == null) {
+                initiatorNote = ", initiator " + st.describe();
+            } else if (ic == AuthorizationConfig.Mode.ENFORCE) {
+                return new Verdict(false, "initiator check failed: " + problem, 0, required);
+            } else {
+                log.warn("[Auth] Initiator check failed (initiatorCheck=log, still executing): {}", problem);
+                initiatorNote = ", initiator unverified";
+            }
+        }
         Set<String> counted = new HashSet<>();
         for (ValidatorSignature s : cert.signatures) {
             if (set.contains(s.validatorId())
@@ -453,7 +541,7 @@ public final class AuthorizationService {
         if (usedNonces.putIfAbsent(cert.nonce, cert.expiresAt + CLOCK_SKEW_MS) != null) {
             return new Verdict(false, "certificate nonce already used (replay)", valid, required);
         }
-        return new Verdict(true, "ok (certificate " + cert.shortId() + scope + ")", valid, required);
+        return new Verdict(true, "ok (certificate " + cert.shortId() + scope + ")" + initiatorNote, valid, required);
     }
 
     /**

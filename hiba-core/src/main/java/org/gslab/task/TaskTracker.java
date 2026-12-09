@@ -48,6 +48,7 @@ public final class TaskTracker {
         volatile State state;
         volatile long endedAt;
         volatile String note;
+        volatile String initiator;
         final Map<String, String> nodes = new ConcurrentHashMap<>(); // nodeName → waiting/done/failed/timeout/cancelled
 
         Entry(String requestId, String requestName, String serviceName, long timeoutMs, State state, long now) {
@@ -75,6 +76,9 @@ public final class TaskTracker {
             }
             if (note != null) {
                 o.put("note", note);
+            }
+            if (initiator != null) {
+                o.put("initiator", initiator);
             }
             if (!nodes.isEmpty()) {
                 o.put("nodes", new JSONObject(new LinkedHashMap<>(nodes)));
@@ -122,6 +126,14 @@ public final class TaskTracker {
         if (e != null && e.requestId.equals(requestId)) {
             e.roundDeadline = deadline;
             e.state = State.WAITING;
+        }
+    }
+
+    /** 發起這個請求的設備（發起憑據裡的節點名稱與 EK） */
+    public void initiator(String requestId, String initiator) {
+        Entry e = current;
+        if (e != null && e.requestId.equals(requestId)) {
+            e.initiator = initiator;
         }
     }
 

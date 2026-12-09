@@ -17,6 +17,7 @@ import org.gslab.Distributor;
 import org.gslab.Executor;
 import org.gslab.HiBAService;
 import org.gslab.authorization.AuthorizationService;
+import org.gslab.authorization.InitiatorStamp;
 import org.gslab.context.RequestContext;
 import org.gslab.context.RequestManager;
 import org.gslab.message_hiba.RequestFinishMessage;
@@ -275,6 +276,13 @@ public class DistributionThreadExecutor implements Runnable {
         final RequestId requestId = request.getRequestId();
 
         AtomicInteger requestDistributeTier = new AtomicInteger(0);
+        Object initiator = request.getTaskSpecificData() == null
+                ? null
+                : request.getTaskSpecificData().get(InitiatorStamp.KEY);
+        InitiatorStamp stamp = InitiatorStamp.fromObject(initiator);
+        if (stamp != null) {
+            TaskTracker.get().initiator(String.valueOf(requestId), stamp.describe());
+        }
 
         if (request.hasBrokerRoute()) {
             requestDistributeTier.set(request.getTier() + 1);
@@ -387,6 +395,10 @@ public class DistributionThreadExecutor implements Runnable {
                                 .addKeyValue("taskMap", taskMap)
                                 .addKeyValue("requestName", requestName)
                                 .log("Sending TaskStartMessage to node");
+                        // M1 第二版：發起憑據跟著任務走（授權憑證的 taskDigest 會涵蓋它；下層 broker 再分派時沿用）
+                        if (initiator != null) {
+                            taskMap.put(InitiatorStamp.KEY, initiator);
+                        }
                         // M1：附上多個 Validator 簽署的授權憑證（mode=off 時不做事）
                         AuthorizationService.get().attach(taskMap, nodeName, requestId, requestName, serviceName);
                         clientChannel.writeAndFlush(new TaskStartMessage(requestName, requestId, taskMap));
