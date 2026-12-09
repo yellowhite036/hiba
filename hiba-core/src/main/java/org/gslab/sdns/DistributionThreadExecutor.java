@@ -732,4 +732,44 @@ public class DistributionThreadExecutor implements Runnable {
     public Distributor getDistributor() {
         return distributor;
     }
+
+    /**
+     * 節點在任務進行中斷線（Netty 的 channelInactive，或等待結果時發現它已不在連線清單）。
+     * 直接替它填入失敗結果，broker 不用等到逾時；同一個節點只處理一次。
+     */
+    public synchronized void nodeDisconnected(String nodeName) {
+        Map<String, Object> task = taskDistributeList.get(nodeName);
+        if (task == null || taskResultList.containsKey(nodeName)) {
+            return;
+        }
+        String trackId = TaskTracker.get().currentRequestId();
+        if (trackId == null && task.get("requestId") != null) {
+            trackId = String.valueOf(task.get("requestId"));
+        }
+        Distributor d = distributor;
+        if (d != null) {
+            try {
+                d.handleTaskFail(nodeName, resourceList.get(nodeName), task);
+            } catch (RuntimeException e) {
+                logger.atWarn().setCause(e).addKeyValue("nodeName", nodeName).log("handleTaskFail failed");
+            }
+        }
+        TaskTracker.get().nodeOutcome(trackId, nodeName, "disconnected");
+        taskResultList.putIfAbsent(
+                nodeName,
+                TaskFailure.of(
+                        task.get("requestName") instanceof String rn ? rn : null,
+                        trackId,
+                        task.get("serviceName") instanceof String sn ? sn : null,
+                        nodeName,
+                        "Node " + nodeName + " disconnected during the task",
+                        "disconnected"));
+        synchronized (failedTaskList) {
+            failedTaskList.add(task); // 有下一輪的服務可以重新分派
+        }
+        logger.atWarn()
+                .addKeyValue("requestId", trackId)
+                .addKeyValue("nodeName", nodeName)
+                .log("Node disconnected during the task; recorded as failed");
+    }
 }

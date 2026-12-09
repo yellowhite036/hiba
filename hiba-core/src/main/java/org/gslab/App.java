@@ -69,7 +69,6 @@ public class App {
     private final Map<String, Map<String, Object>> taskResultList = new ConcurrentHashMap<>(); // nodeName : resultMap
     private final RequestManager requestManager = new RequestManager(); // Unified request context manager
     private final ArrayList<Map<String, Object>> failedTaskList = new ArrayList<>();
-    private Boolean reassignTask = false;
 
     // HTTP請求結果監聽器
     private final Map<RequestId, HttpRequestResultListener> httpRequestListeners = new ConcurrentHashMap<>();
@@ -1065,17 +1064,14 @@ public class App {
         }
     }
 
-    private synchronized void nodeDisconnectWhenCompute(String nodeName) {
-        if (taskDistributeList.containsKey(nodeName)) {
-            Map<String, Object> task = taskDistributeList.get(nodeName);
-            distributor.handleTaskFail(nodeName, resourceList.get(nodeName), task);
-            logger.atInfo()
-                    .addKeyValue("nodeName", nodeName)
-                    .addKeyValue("task", task)
-                    .log("Adding task to failed task list for reassignment");
-            failedTaskList.add(task); // 測試用, 重新分派離線節點的任務
-            reassignTask = true;
-            taskDistributeList.remove(nodeName);
+    /**
+     * 節點在任務進行中斷線。以前這裡用的是 App 自己的 distributor 欄位（一直是 null），
+     * 每次都丟 NullPointerException，斷線的後續處理全部沒做；改由分派執行緒處理（它有目前請求的 distributor）。
+     */
+    private void nodeDisconnectWhenCompute(String nodeName) {
+        DistributionThreadExecutor executor = distributionExecutor;
+        if (executor != null) {
+            executor.nodeDisconnected(nodeName);
         }
     }
 

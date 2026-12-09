@@ -127,8 +127,8 @@ public final class TaskTracker {
 
     public void assigned(String requestId, String nodeName) {
         Entry e = current;
-        if (e != null && e.requestId.equals(requestId)) {
-            e.nodes.put(nodeName, "waiting");
+        if (e != null && e.requestId.equals(requestId) && !"disconnected".equals(e.nodes.get(nodeName))) {
+            e.nodes.put(nodeName, "waiting"); // 送 TaskStart 前就斷線的節點維持 disconnected
         }
     }
 
@@ -155,7 +155,7 @@ public final class TaskTracker {
             return false;
         }
         String prev = e.nodes.get(nodeName);
-        if ("timeout".equals(prev) || "cancelled".equals(prev)) {
+        if ("timeout".equals(prev) || "cancelled".equals(prev) || "disconnected".equals(prev)) {
             return false; // 已經由 broker 代填失敗結果
         }
         e.nodes.put(nodeName, success ? "done" : "failed");

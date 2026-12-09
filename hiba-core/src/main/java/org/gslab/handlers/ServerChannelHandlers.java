@@ -96,7 +96,12 @@ public class ServerChannelHandlers {
                         .addKeyValue("nodeName", nodeName)
                         .addKeyValue("channel", ctx.channel())
                         .log("Client node disconnected");
-                nodeDisconnectCallback.nodeDisconnectWhenCompute(nodeName);
+                try {
+                    nodeDisconnectCallback.nodeDisconnectWhenCompute(nodeName);
+                } catch (RuntimeException e) {
+                    // 以前這裡丟出例外後，資源清除和後面 handler 的 channelInactive 都被跳過
+                    log.atError().setCause(e).addKeyValue("nodeName", nodeName).log("Disconnect handling failed");
+                }
                 resourceList.remove(nodeName);
                 log.atDebug().addKeyValue("nodeName", nodeName).log("Removed resource for node");
                 resourceUpdateCallback.updateResource();
