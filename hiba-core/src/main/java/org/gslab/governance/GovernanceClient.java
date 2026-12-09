@@ -52,6 +52,8 @@ public class GovernanceClient {
     static final String GRANT_SIG = "grant(string,string)";
     static final String REVOKE_SIG = "revoke(string,string)";
     static final String PROPOSED_EVENT = "Proposed(uint256,string,address,string,bool)";
+    /** 名單上的 "*"＝所有鏈上登記、未撤銷的 TPM 設備（與 InitiatorRoles.ALL_DEVICES 相同） */
+    static final String ALL = "*";
 
     /** 給 HTTP 層的結果 */
     public record Reply(int status, JSONObject body) {
@@ -138,7 +140,9 @@ public class GovernanceClient {
             List<Type> args = FunctionReturnDecoder.decode(
                     "0x" + data.substring(10),
                     Utils.convert(List.of(new TypeReference<Utf8String>() {}, new TypeReference<Utf8String>() {})));
-            return verb + " initiator " + args.get(0).getValue() + " service " + args.get(1).getValue();
+            Object ek = args.get(0).getValue();
+            String who = ALL.equals(ek) ? "all TPM devices" : "initiator " + ek;
+            return verb + " " + who + " service " + args.get(1).getValue();
         } catch (Exception e) {
             return null;
         }
@@ -374,19 +378,23 @@ public class GovernanceClient {
                 throw new GovException("InitiatorRegistry not configured on this node");
             }
             String ek = req.optString("ek", "").trim().toUpperCase();
+            if (ek.equals("ALL")) {
+                ek = ALL;
+            }
             String service = req.optString("service", "").trim();
-            if (!ek.matches("[0-9A-F]{16,128}") || service.isEmpty()) {
-                throw new GovException("ek (hex EK fingerprint) and service are required");
+            if (!(ek.equals(ALL) || ek.matches("[0-9A-F]{16,128}")) || service.isEmpty()) {
+                throw new GovException("ek (hex EK fingerprint, or \"*\" for all TPM devices) and service are required");
             }
             boolean grant = action.equals("grantInitiator");
-            if (grant && !chain.isDeviceActive(ek)) {
+            if (grant && !ek.equals(ALL) && !chain.isDeviceActive(ek)) {
                 // 只有 TPM 設備（鏈上登記、未撤銷）可以發起任務
                 throw new GovException("EK " + ek.substring(0, 8) + "… is not an active registered TPM device");
             }
             target = config.getInitiatorRegistry();
             data = grant ? grantData(ek, service) : revokeData(ek, service);
             if (description.isEmpty()) {
-                description = (grant ? "grant" : "revoke") + " initiator " + ek.substring(0, 8) + "… service " + service;
+                String who = ek.equals(ALL) ? "all TPM devices" : "initiator " + ek.substring(0, 8) + "…";
+                description = (grant ? "grant " : "revoke ") + who + " service " + service;
             }
         } else if (action.isEmpty() && req.has("target") && req.has("data")) {
             target = req.getString("target").trim();

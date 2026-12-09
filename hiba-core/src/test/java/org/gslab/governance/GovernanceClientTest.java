@@ -41,6 +41,8 @@ class GovernanceClientTest {
         assertThat(GovernanceClient.describeCall(GovernanceClient.revokeData(EK, "*")))
                 .isEqualTo("revoke initiator " + EK + " service *");
         assertThat(GovernanceClient.describeCall("0xdeadbeef00")).isNull();
+        assertThat(GovernanceClient.describeCall(GovernanceClient.grantData("*", "getFile")))
+                .isEqualTo("grant all TPM devices service getFile");
     }
 
     @Test

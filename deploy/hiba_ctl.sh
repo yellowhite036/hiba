@@ -28,8 +28,9 @@
 #   gov <節點|all> [list]          治理合約：提案、投票狀況、這台能不能投票、目前的發起者角色
 #   gov <節點|all> approve|reject|execute <編號>
 #                                 用該節點自己的設備錢包投票（每台一票；all＝每台各投一次）
-#   gov <節點> grant|revoke <EK|節點> <服務|*> [說明]
-#                                 提案：讓某台設備可以（不再可以）發起某個服務；提案者自動算一票贊成
+#   gov <節點> grant|revoke <EK|節點|all> <服務|*> [說明]
+#                                 提案：讓某台設備可以（不再可以）發起某個服務；提案者自動算一票贊成。
+#                                 all＝所有鏈上登記、未撤銷的 TPM 設備（之後註冊的新設備也自動適用）
 #
 # 例：
 #   bash deploy/hiba_ctl.sh run all 'uptime'
@@ -41,6 +42,7 @@
 #   bash deploy/hiba_ctl.sh admin 12 getfile fileName=wallet_test.txt
 #   bash deploy/hiba_ctl.sh admin 205 restart
 #   bash deploy/hiba_ctl.sh gov 173 grant 205 getFile
+#   bash deploy/hiba_ctl.sh gov 173 grant all getFile
 #   bash deploy/hiba_ctl.sh gov 141,11 approve 0
 set -uo pipefail
 
@@ -389,7 +391,7 @@ if "proposals" in d:
     for p in d["proposals"]:
         prop(p)
     if "initiators" in d:
-        print("發起者角色：" + ("、".join("%s…:%s" % (g["ek"][:8], g["service"]) for g in d["initiators"]) or "（還沒有）"))
+        print("發起者角色：" + ("、".join("%s:%s" % ("所有 TPM 設備" if g["ek"] == "*" else g["ek"][:8] + "…", g["service"]) for g in d["initiators"]) or "（還沒有）"))
 elif "proposal" in d:
     print("✔ %s #%s（tx %s）" % (d.get("action", "propose"), d["proposalId"], d["tx"][:12]))
     prop(d["proposal"])
@@ -402,6 +404,7 @@ else:
 
 gov_ek() {  # EK 或節點名稱（173、NewNode-173）→ EK（從 pi 的 /api/nodes 查）
     local a="$1"
+    if [ "$a" = all ] || [ "$a" = '*' ]; then echo '*'; return; fi  # 所有鏈上登記的 TPM 設備
     if [[ "$a" =~ ^[0-9A-Fa-f]{16,}$ ]]; then echo "${a^^}"; return; fi
     on pi -- curl -s -m 10 http://localhost:8092/api/nodes | "$(pybin)" -c '
 import json, sys
@@ -421,7 +424,7 @@ cmd_gov() {
             [[ "${3:-}" =~ ^[0-9]+$ ]] || die "用法：gov <節點> $op <提案編號>"
             path="/api/gov/$3/$op"; method=POST ;;
         grant|revoke)
-            [ $# -ge 4 ] || die "用法：gov <節點> $op <EK|節點> <服務|*> [說明]"
+            [ $# -ge 4 ] || die "用法：gov <節點> $op <EK|節點|all> <服務|*> [說明]"
             [ "$nodes" != all ] && [[ "$nodes" != *,* ]] || die "提案一次只從一台送出"
             local ek; ek="$(gov_ek "$3")" || exit 1
             local action=grantInitiator; [ "$op" = revoke ] && action=revokeInitiator

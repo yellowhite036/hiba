@@ -41,12 +41,31 @@ public class InitiatorRoles {
         this.source = source;
     }
 
-    /** 讀鏈上的 InitiatorRegistry */
+    /** 登記在名單上的 EK 為 "*"：所有鏈上登記、未撤銷的 TPM 設備（發起憑據的簽章檢查已確認是這種設備） */
+    public static final String ALL_DEVICES = "*";
+
+    /** 讀鏈上的 InitiatorRegistry：這台設備自己的角色，或「所有 TPM 設備」的角色 */
     public static InitiatorRoles onChain(Web3BlockchainService chain, String registryAddress) {
         return new InitiatorRoles(
-                (ek, service) -> isAllowed(chain, registryAddress, ek, service),
+                (ek, service) -> either(
+                        () -> isAllowed(chain, registryAddress, ek, service),
+                        () -> isAllowed(chain, registryAddress, ALL_DEVICES, service)),
                 System::currentTimeMillis,
                 "InitiatorRegistry " + registryAddress);
+    }
+
+    /** 自己的角色或所有設備的角色，有一個是 true 就是 true；都查不到才是 empty */
+    static Optional<Boolean> either(
+            java.util.function.Supplier<Optional<Boolean>> own, java.util.function.Supplier<Optional<Boolean>> all) {
+        Optional<Boolean> a = own.get();
+        if (a.orElse(false)) {
+            return a;
+        }
+        Optional<Boolean> b = all.get();
+        if (b.orElse(false)) {
+            return b;
+        }
+        return a.isPresent() && b.isPresent() ? Optional.of(false) : Optional.empty();
     }
 
     @SuppressWarnings("rawtypes")
