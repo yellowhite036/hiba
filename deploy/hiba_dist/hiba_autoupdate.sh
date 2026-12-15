@@ -5,7 +5,7 @@
 #   1. 向 accounting server 要目前提供的 jar 的 md5（同時回報本機版本，/nodes 網頁會顯示「最新版 / 舊版」）
 #   2. 和本機 jar 一樣 → 結束
 #   3. 不一樣 → 隨機等 0～60 秒（避免所有節點同時下載、同時重啟）→ 下載 → 比對 md5
-#      → 備份舊 jar → 停止 HiBA → 換 jar → 啟動 → 觀察 25 秒
+#      → 驗證發版簽章（見下）→ 備份舊 jar → 停止 HiBA → 換 jar → 啟動 → 觀察 25 秒
 #   4. 新版啟動失敗 → 換回舊 jar 並重新啟動，記下這個 md5，之後不再重試同一版
 #      （Pi 換上修正後的新版，md5 不同，就會再自動更新）
 #
@@ -16,6 +16,12 @@
 #   - logs/*startup.log（java 主控台輸出）交給 logrotate 輪替
 # 另外會同步 accounting server 的檔案合約位址（換新合約時自動改 env.json 並重啟 HiBA）。
 # 所以節點只要 jar 是最新版，這些設定也會跟著更新，不用再手動執行 install_node.sh / setup_node.sh。
+#
+# 發版簽章：jar 要有離線管理員私鑰的簽章（Pi 的 /dist/hiba-core-0.0.1.jar.sig），
+# 用「目前安裝的」jar 裡的 JarSignature 驗證：簽署者要是程式裡列的發版金鑰、內容和簽章相符、
+# 簽章時間要比目前安裝版新（防止換回舊版）。env.json 的 Update.signature 設定：
+#   enforce＝驗證不過就不更新；log（預設）＝只記錄，照樣更新；off＝不驗證。
+# 驗證通過的簽章檔放在 jar 旁邊（<HiBA>/hiba-core-0.0.1.jar.sig），下次比對、也提供給別台。
 #
 # HiBA 原本沒在執行（例如手動停掉）時只換 jar，不會啟動它。
 # 紀錄：$DIR/logs/autoupdate.log，或 journalctl -u hiba-autoupdate.service
@@ -141,6 +147,14 @@ start_and_check() {
         return 1
     fi
     return 0
+}
+
+# 發版簽章模式：off | log | enforce（env.json 的 Update.signature，預設 log）
+sig_mode() {
+    local m
+    m="$(python3 -c "import json,sys; print(str(json.load(open(sys.argv[1])).get('Update', {}).get('signature', 'log')).lower())" \
+        "$DIR/env.json" 2>/dev/null)"
+    case "$m" in off|log|enforce) echo "$m" ;; *) echo log ;; esac
 }
 
 SELF="/usr/local/sbin/hiba-autoupdate"
@@ -383,12 +397,76 @@ if [ "$GOT" != "$REMOTE" ]; then
 fi
 own "$TMP"
 
+# 發版簽章（見檔頭）
+SIG_MODE="$(sig_mode)"
+SIG_TMP="${DIR:?}/${JAR:?}.download.sig"
+SIG_RESULT="SKIP signature check is off"
+rm -f "${DIR:?}/${JAR:?}.download.sig"
+if [ "$SIG_MODE" != off ]; then
+    python3 - "$ACCT" "$SIG_TMP" <<'PYEOF' 2>/dev/null
+import sys, urllib.request
+acct, out = sys.argv[1:3]
+try:
+    with urllib.request.urlopen(f"http://{acct}:8092/dist/hiba-core-0.0.1.jar.sig", timeout=10) as r:
+        data = r.read(64 * 1024)
+    open(out, "wb").write(data)
+except Exception:
+    pass
+PYEOF
+    own "$SIG_TMP"
+    JAVA_BIN="$(find_java)"
+    if ! jar_file org/gslab/security/JarSignature.class >/dev/null 2>&1; then
+        SIG_RESULT="SKIP 目前安裝的 jar 還沒有簽章驗證功能"
+    elif [ -z "$JAVA_BIN" ]; then
+        SIG_RESULT="FAIL 找不到 java，無法驗證簽章"
+    elif [ ! -s "$SIG_TMP" ]; then
+        SIG_RESULT="FAIL accounting server 沒有提供這個 jar 的簽章（$JAR.sig）"
+    else
+        # 用 HiBA 的帳號（不是 root）執行「目前安裝的」jar 裡的驗證程式
+        SIG_RESULT="$(runuser -u "$HIBA_USER" -- "$JAVA_BIN" -cp "$DIR/$JAR" org.gslab.security.JarSignature \
+            verify "$TMP" "$SIG_TMP" "$DIR/$JAR.sig" 2>&1 | tail -1)"
+        [ -n "$SIG_RESULT" ] || SIG_RESULT="FAIL 驗證程式沒有輸出"
+    fi
+fi
+SIG_MARK="$DIR/.autoupdate-sig"
+case "$SIG_RESULT" in
+    OK*)
+        log "發版簽章驗證通過：${SIG_RESULT#OK }"
+        rm -f "${DIR:?}/.autoupdate-sig"
+        ;;
+    SKIP*)
+        log "沒有驗證發版簽章：${SIG_RESULT#SKIP }"
+        ;;
+    *)
+        if [ "$SIG_MODE" = enforce ]; then
+            # 同一個版本、同樣的原因只記一次（每 2 分鐘會再檢查；Pi 補上簽章後就會更新）
+            if [ "$(cat "$SIG_MARK" 2>/dev/null)" != "$REMOTE $SIG_RESULT" ]; then
+                log "拒絕更新到 $REMOTE：發版簽章驗證不通過（${SIG_RESULT#FAIL }）"
+                echo "$REMOTE $SIG_RESULT" > "$SIG_MARK"
+                own "$SIG_MARK"
+            fi
+            rm -f "${DIR:?}/${JAR:?}.download" "${DIR:?}/${JAR:?}.download.sig"
+            exit 1
+        fi
+        log "發版簽章驗證不通過（log 模式，照樣更新）：${SIG_RESULT#FAIL }"
+        ;;
+esac
+
 mkdir -p "$BACKUP_DIR"
 [ -f "$DIR/$JAR" ] && cp -p "$DIR/$JAR" "$BACKUP_DIR/$JAR"
+rm -f "${BACKUP_DIR:?}/${JAR:?}.sig"
+[ -f "$DIR/$JAR.sig" ] && cp -p "$DIR/$JAR.sig" "$BACKUP_DIR/$JAR.sig"
 own "$BACKUP_DIR"
 
 stop_hiba
 mv -f "$TMP" "$DIR/$JAR"
+# 只有驗證通過的簽章才放在 jar 旁邊（下次降版檢查的基準、也提供給別台）；其他情況拿掉，免得配錯 jar
+if [[ "$SIG_RESULT" == OK* ]]; then
+    mv -f "$SIG_TMP" "$DIR/$JAR.sig"
+    own "$DIR/$JAR.sig"
+else
+    rm -f "${DIR:?}/${JAR:?}.download.sig" "${DIR:?}/${JAR:?}.sig"
+fi
 local_md5 >/dev/null
 
 if [ "$RUNNING" = 0 ]; then
@@ -410,6 +488,8 @@ own "$BAD"
 stop_hiba
 if [ -f "$BACKUP_DIR/$JAR" ]; then
     cp -p "$BACKUP_DIR/$JAR" "$DIR/$JAR"
+    rm -f "${DIR:?}/${JAR:?}.sig"
+    [ -f "$BACKUP_DIR/$JAR.sig" ] && cp -p "$BACKUP_DIR/$JAR.sig" "$DIR/$JAR.sig"
     local_md5 >/dev/null
     if start_and_check; then
         log "已換回舊版 $HAVE 並重新啟動"

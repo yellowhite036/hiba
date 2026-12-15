@@ -268,7 +268,8 @@ public class GovernanceClient {
         try {
             if ("GET".equals(method)) {
                 if (rest.isEmpty()) {
-                    return Reply.ok(status(20));
+                    // local：網頁用來決定要不要顯示提案、投票按鈕
+                    return Reply.ok(status(20).put("local", localCaller));
                 }
                 if (rest.matches("\\d{1,9}")) {
                     long id = Long.parseLong(rest);

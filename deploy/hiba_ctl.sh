@@ -41,6 +41,9 @@
 #   gov <節點> raw <合約位址> <0x呼叫資料> [說明]       任意呼叫（例如把 InitiatorRegistry 交給新治理合約）
 #                                 Validator 名單的提案要等 ValidatorRegistry 交給治理合約之後才能執行；
 #                                 提案前節點會先模擬，執行時會失敗的提案直接回報原因、不送出
+#   gov-ui <節點> [本機埠]          用網頁提案、投票：開一條 SSH 通道到該節點的 8092（預設本機埠 18092），
+#                                 瀏覽器開 http://localhost:<埠>/gov；按 Ctrl+C 關閉通道。
+#                                 不經通道直接開 http://<節點IP>:8092/gov 只能看、不能投票
 #
 # 例：
 #   bash deploy/hiba_ctl.sh run all 'uptime'
@@ -55,6 +58,7 @@
 #   bash deploy/hiba_ctl.sh gov 173 grant all getFile
 #   bash deploy/hiba_ctl.sh gov 141,11 approve 0
 #   bash deploy/hiba_ctl.sh gov 173 suspend 12 "12 硬碟故障，暫停"
+#   bash deploy/hiba_ctl.sh gov-ui 141
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -500,9 +504,25 @@ cmd_gov() {
     fi
     _gov() {
         printf '%s' "$body" | on "$1" -- \
-            "curl -s -m 120 -X $method http://localhost:8092$path -H 'Content-Type: application/json' --data-binary @-" | gov_fmt
+            "curl -s -m 120 -X $method http://localhost:8092$path -H 'Content-Type: application/json' -H 'X-HiBA-Gov: 1' --data-binary @-" | gov_fmt
     }
     for_nodes "$nodes" _gov
+}
+
+cmd_gov_ui() {  # gov-ui <節點> [本機埠]：SSH 通道 → 這台的 /gov 網頁可以提案、投票（節點只接受本機來的投票）
+    [ $# -ge 1 ] || die "用法：gov-ui <節點> [本機埠]"
+    local n="$1" port="${2:-18092}"
+    [ -n "${N_TARGET[$n]:-}" ] && [ "$n" != pi ] || die "清單裡沒有節點「$n」（$CONF）"
+    [[ "$port" =~ ^[0-9]+$ ]] && [ "$port" -ge 1024 ] && [ "$port" -le 65535 ] || die "本機埠要是 1024–65535"
+    local url="http://localhost:$port/gov"
+    echo "開啟 SSH 通道：本機 127.0.0.1:$port → $n 的 localhost:8092"
+    echo "瀏覽器開 $url （用 $n 的設備錢包投票）；按 Ctrl+C 關閉通道"
+    if command -v cmd.exe >/dev/null 2>&1; then
+        (sleep 3; cmd.exe //c start "" "$url" >/dev/null 2>&1) &
+    fi
+    trap 'echo; echo "通道已關閉"; exit 0' INT
+    on "$n" -N -o ExitOnForwardFailure=yes -L "127.0.0.1:$port:localhost:8092" -- \
+        || die "通道開不起來（埠 $port 被占用就換一個：gov-ui $n <埠>）"
 }
 
 # ---------------------------------------------------------------------------
@@ -520,6 +540,7 @@ case "$sub" in
     wait) cmd_wait "$@" ;;
     admin) cmd_admin "$@" ;;
     gov) cmd_gov "$@" ;;
+    gov-ui) cmd_gov_ui "$@" ;;
     ""|-h|--help|help) sed -n '2,/^set /{/^set /!p}' "$0" ;;
     *) die "不認得的指令：$sub（bash $0 help 看說明）" ;;
 esac

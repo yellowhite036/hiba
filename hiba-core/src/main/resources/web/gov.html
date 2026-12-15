@@ -1,0 +1,455 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HiBA 治理投票</title>
+<style>
+  /* 和 /nodes、/chain、/besu 相同的設計 token */
+  :root {
+    --bg: #F8FAFC; --surface: #FFFFFF; --surface-2: #F1F5F9; --text: #0F172A; --muted: #475569;
+    --border: #E2E8F0; --border-strong: #CBD5E1;
+    --primary: #2563EB; --primary-soft: #DBEAFE; --on-primary: #FFFFFF;
+    --ok: #15803D; --ok-soft: #DCFCE7; --bad: #B91C1C; --bad-soft: #FEE2E2;
+    --warn: #A16207; --warn-soft: #FEF9C3; --neutral-soft: #E2E8F0;
+    --radius: 10px; --radius-sm: 6px;
+    --font: system-ui, -apple-system, "Segoe UI", "Noto Sans TC", "Microsoft JhengHei", "PingFang TC", sans-serif;
+    --mono: ui-monospace, "SFMono-Regular", "Cascadia Mono", Consolas, monospace;
+    --shadow: 0 1px 2px rgb(15 23 42 / 6%), 0 1px 3px rgb(15 23 42 / 8%);
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0B1120; --surface: #111827; --surface-2: #1A2232; --text: #E5E7EB; --muted: #9CA3AF;
+      --border: #1F2937; --border-strong: #334155;
+      --primary: #60A5FA; --primary-soft: #172554; --on-primary: #0B1120;
+      --ok: #4ADE80; --ok-soft: #052E16; --bad: #F87171; --bad-soft: #3B0D0D;
+      --warn: #FACC15; --warn-soft: #3A2E05; --neutral-soft: #1F2937;
+      --shadow: 0 1px 2px rgb(0 0 0 / 40%);
+      color-scheme: dark;
+    }
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.55 var(--font); }
+  main { max-width: 1280px; margin: 0 auto; padding: 24px 16px 40px; display: grid; gap: 20px; }
+  h1 { font-size: 22px; line-height: 1.3; margin: 0; }
+  h2 { font-size: 17px; margin: 0; }
+  .muted { color: var(--muted); }
+  .small { font-size: 14px; }
+  .mono { font-family: var(--mono); font-size: 13px; overflow-wrap: anywhere; }
+  :focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+
+  header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+  nav.pages { display: flex; flex-wrap: wrap; gap: 8px; }
+  .btn { display: inline-flex; align-items: center; gap: 6px; min-height: 40px; padding: 0 12px; border-radius: var(--radius-sm);
+         border: 1px solid var(--border-strong); background: var(--surface); color: var(--text); font: inherit; font-size: 15px;
+         text-decoration: none; cursor: pointer; }
+  .btn:hover { background: var(--surface-2); }
+  .btn[aria-current="page"] { background: var(--primary); border-color: var(--primary); color: var(--on-primary); font-weight: 600; }
+
+  .banner { border-radius: var(--radius); padding: 12px 16px; }
+  .banner.err { background: var(--bad-soft); color: var(--bad); }
+  .banner.warn { background: var(--warn-soft); color: var(--warn); }
+
+  .tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+  @media (max-width: 900px) { .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 480px) { .tiles { grid-template-columns: minmax(0, 1fr); } }
+  .tile { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px 16px; box-shadow: var(--shadow); min-width: 0; display: grid; gap: 2px; align-content: start; }
+  .tile .n { font-size: 28px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.2; }
+  .tile .l { color: var(--muted); font-size: 14px; }
+  .tile .sub { font-size: 14px; }
+  .tile.warn .n { color: var(--warn); }
+  .tile.bad .n { color: var(--bad); }
+  .tile.ok .n { color: var(--ok); }
+
+  .panel { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); min-width: 0; }
+  .panel-h { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 16px; border-bottom: 1px solid var(--border); }
+  .panel-b { padding: 6px 16px 14px; }
+  .tbl-wrap { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; font-size: 14px; }
+  th, td { padding: 8px 14px 8px 0; text-align: left; vertical-align: top; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  th { color: var(--muted); font-weight: 600; font-size: 13px; border-bottom: 1px solid var(--border); }
+  tbody tr + tr td { border-top: 1px solid var(--border); }
+  td.num, th.num { text-align: right; }
+  .sub2 { display: block; font-size: 12px; color: var(--muted); }
+
+  .badge { display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap; }
+  .b-ok { color: var(--ok); background: var(--ok-soft); }
+  .b-bad { color: var(--bad); background: var(--bad-soft); }
+  .b-warn { color: var(--warn); background: var(--warn-soft); }
+  .b-plain { color: var(--muted); background: var(--neutral-soft); }
+
+  .share { display: flex; height: 10px; border-radius: 999px; overflow: hidden; background: var(--neutral-soft); min-width: 80px; }
+  .share i { display: block; background: var(--primary); }
+  .more { margin-top: 12px; }
+
+  .tiles { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  td.wrap { white-space: normal; min-width: 220px; max-width: 420px; }
+  .acts { display: flex; gap: 6px; flex-wrap: wrap; }
+  .btn.sm { min-height: 32px; padding: 0 10px; font-size: 14px; }
+  .btn.primary { background: var(--primary); border-color: var(--primary); color: var(--on-primary); font-weight: 600; }
+  .btn.danger { color: var(--bad); border-color: var(--bad); }
+  .btn:disabled { opacity: .45; cursor: not-allowed; }
+  form.grid { display: grid; grid-template-columns: 160px minmax(0, 1fr); gap: 10px 14px; align-items: center; padding: 12px 0 4px; max-width: 760px; }
+  @media (max-width: 640px) { form.grid { grid-template-columns: minmax(0, 1fr); } }
+  form.grid label { color: var(--muted); font-size: 14px; }
+  form.grid input, form.grid select { min-height: 38px; padding: 0 10px; border-radius: var(--radius-sm); border: 1px solid var(--border-strong);
+    background: var(--surface); color: var(--text); font: inherit; font-size: 15px; width: 100%; }
+  .hint { font-size: 13px; color: var(--muted); }
+  #result { font-size: 15px; font-weight: 600; }
+  #result:empty { display: none; }
+  #result.err { color: var(--bad); }
+  #result.ok { color: var(--ok); }
+  code { font-family: var(--mono); font-size: 13px; background: var(--surface-2); padding: 1px 5px; border-radius: 4px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div>
+      <h1>HiBA 治理投票</h1>
+      <div class="muted small" id="updated">載入中…</div>
+    </div>
+    <nav class="pages" aria-label="頁面">
+      <a class="btn" href="/nodes">節點拓撲</a>
+      <a class="btn" href="/topology">區塊鏈拓撲</a>
+      <a class="btn" href="/chain">區塊鏈紀錄</a>
+      <a class="btn" href="/besu">區塊鏈狀態</a>
+      <a class="btn" href="/gov" aria-current="page">治理投票</a>
+    </nav>
+  </header>
+
+  <div id="banner" class="banner" role="status" aria-live="polite" hidden></div>
+  <div id="result" role="status" aria-live="polite"></div>
+
+  <section class="tiles" aria-label="摘要">
+    <div class="tile" id="t-me-tile"><div class="n" id="t-me">–</div><div class="l">這台（投票身分）</div><div class="sub muted" id="t-me-sub"></div></div>
+    <div class="tile" id="t-pending-tile"><div class="n" id="t-pending">–</div><div class="l">進行中的提案</div><div class="sub muted" id="t-pending-sub"></div></div>
+    <div class="tile"><div class="n" id="t-quorum">–</div><div class="l">通過門檻</div><div class="sub muted" id="t-quorum-sub"></div></div>
+    <div class="tile"><div class="n" id="t-life">–</div><div class="l">提案期限</div><div class="sub muted" id="t-life-sub"></div></div>
+  </section>
+
+  <section class="panel" aria-labelledby="h-props">
+    <div class="panel-h"><h2 id="h-props">提案（最近 20 個）</h2><span class="muted small">一般提案：過半數 Validator 贊成後任一台執行；復原提案：只能反對，延遲期滿後才能執行</span></div>
+    <div class="panel-b tbl-wrap">
+      <table>
+        <thead><tr><th>編號</th><th>狀態</th><th>內容</th><th class="num">贊成</th><th class="num">反對</th><th>這台</th><th>時間</th><th>操作</th></tr></thead>
+        <tbody id="props"><tr><td colspan="8" class="muted">載入中…</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="panel" aria-labelledby="h-new" id="new-panel" hidden>
+    <div class="panel-h"><h2 id="h-new">新提案</h2><span class="muted small">送出前節點會先模擬執行，會失敗的提案直接顯示原因、不上鏈；提案者自動算一票贊成</span></div>
+    <div class="panel-b">
+      <form class="grid" id="new-form" autocomplete="off">
+        <label for="f-action">種類</label>
+        <select id="f-action"></select>
+        <label for="f-ek" data-f="ek">設備</label>
+        <select id="f-ek" data-f="ek"></select>
+        <label for="f-ek-text" data-f="ektext">EK</label>
+        <input id="f-ek-text" data-f="ektext" class="mono" placeholder="64 碼十六進位 EK 指紋">
+        <label for="f-service" data-f="service">服務</label>
+        <input id="f-service" data-f="service" placeholder="例如 getFile；* = 所有服務">
+        <label for="f-domain" data-f="domain">網域</label>
+        <input id="f-domain" data-f="domain" placeholder="英數字與 . _ -，例如 default">
+        <label for="f-rep" data-f="representative">代表</label>
+        <select id="f-rep" data-f="representative"><option value="true">標記為代表</option><option value="false">取消代表</option></select>
+        <label for="f-n" data-f="n">N</label>
+        <input id="f-n" data-f="n" type="number" min="0" step="1" placeholder="網域超過 N 台時用代表制；0 = 永遠平等制">
+        <label for="f-wallet" data-f="wallet">新錢包</label>
+        <input id="f-wallet" data-f="wallet" class="mono" placeholder="0x…（40 碼十六進位）">
+        <label for="f-target" data-f="target">目標合約</label>
+        <input id="f-target" data-f="target" class="mono" placeholder="0x…">
+        <label for="f-data" data-f="data">呼叫資料</label>
+        <input id="f-data" data-f="data" class="mono" placeholder="0x…（cast calldata 產生）">
+        <label for="f-desc">說明</label>
+        <input id="f-desc" maxlength="200" placeholder="為什麼要這樣改（留空會用自動產生的摘要）">
+        <span></span>
+        <div><button class="btn primary" type="submit" id="f-submit">送出提案</button></div>
+      </form>
+    </div>
+  </section>
+
+  <section class="panel" aria-labelledby="h-roles">
+    <div class="panel-h"><h2 id="h-roles">發起者角色</h2><span class="muted small">哪些設備可以發起哪些服務（InitiatorRegistry）</span></div>
+    <div class="panel-b tbl-wrap">
+      <table>
+        <thead><tr><th>設備</th><th>服務</th><th>操作</th></tr></thead>
+        <tbody id="roles"><tr><td colspan="3" class="muted">載入中…</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="panel" aria-labelledby="h-contracts">
+    <div class="panel-h"><h2 id="h-contracts">合約</h2></div>
+    <div class="panel-b tbl-wrap"><table><tbody id="contracts"></tbody></table></div>
+  </section>
+</main>
+
+<script>
+(() => {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const shortHex = (a) => (a && a.length > 14 ? `${a.slice(0, 8)}…${a.slice(-4)}` : a || "");
+  const when = (ms) => ms ? new Date(ms).toLocaleString("zh-TW", { hour12: false, month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }) : "–";
+  const days = (sec) => sec >= 86400 ? `${+(sec / 86400).toFixed(1)} 天` : `${+(sec / 3600).toFixed(1)} 小時`;
+  const STATUS = {
+    pending: ["進行中", "b-warn"], executed: ["已執行", "b-ok"], rejected: ["已否決", "b-bad"],
+    expired: ["已過期", "b-plain"], stale: ["名單已變，要重新提案", "b-plain"],
+  };
+  const VOTE = { approve: ["贊成", "b-ok"], reject: ["反對", "b-bad"], none: ["未投", "b-plain"] };
+  const badge = (map, k) => { const [t, c] = map[k] || [k || "–", "b-plain"]; return `<span class="badge ${c}">${esc(t)}</span>`; };
+  // 名稱 → 需要的欄位；ek* = 設備欄可以選「所有 TPM 設備」
+  const ACTIONS = {
+    grantInitiator: ["授權發起服務", ["ek*", "service"]],
+    revokeInitiator: ["收回發起服務", ["ek*", "service"]],
+    suspendValidator: ["暫停 Validator", ["ek"]],
+    resumeValidator: ["恢復 Validator", ["ek"]],
+    setValidatorDomain: ["改 Validator 的網域", ["ek", "domain"]],
+    setDefaultDomain: ["改預設網域", ["domain"]],
+    setRepresentative: ["標記／取消代表", ["ek", "representative"]],
+    setRepresentativeAbove: ["代表制門檻 N", ["n"]],
+    rebindWallet: ["改綁投票錢包", ["ek", "wallet"]],
+    unbindWallet: ["解除投票錢包", ["ek"]],
+    raw: ["任意呼叫（進階）", ["target", "data"]],
+  };
+  const OTHER = "__other__";
+
+  let gov = null;
+  let nodes = [];      // [{name, ek}]
+  let busy = false;
+
+  function banner(html, kind) {
+    const b = $("banner");
+    if (!html) { b.hidden = true; return; }
+    b.hidden = false; b.className = `banner ${kind}`; b.innerHTML = html;
+  }
+  function result(text, kind) { const r = $("result"); r.textContent = text || ""; r.className = kind || ""; }
+
+  const nameOf = (ek) => {
+    if (ek === "*") return "所有 TPM 設備";
+    const n = nodes.find((x) => x.ek && ek && x.ek.toUpperCase() === ek.toUpperCase());
+    return n ? n.name : shortHex(ek);
+  };
+  // 提案內容裡的 64 碼 EK 換成節點名稱
+  const prettyAction = (a) => esc(a).replace(/\b[0-9A-F]{64}\b/g, (ek) => `<span title="${ek}">${esc(nameOf(ek))}</span>`);
+
+  async function getJson(url) {
+    const r = await fetch(url, { cache: "no-store" });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+    return j;
+  }
+
+  async function post(path, body) {
+    const r = await fetch(path, {
+      method: "POST", cache: "no-store",
+      headers: { "Content-Type": "application/json", "X-HiBA-Gov": "1" },
+      body: JSON.stringify(body || {}),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+    return j;
+  }
+
+  async function load() {
+    if (busy) return;
+    try {
+      const [g, n] = await Promise.all([
+        getJson("/api/gov"),
+        getJson("/api/nodes").catch(() => ({ nodes: [] })),
+      ]);
+      gov = g;
+      nodes = (n.nodes || []).filter((x) => x.ek).map((x) => ({ name: x.name, ek: x.ek }))
+        .sort((a, b) => a.name.localeCompare(b.name, "en", { numeric: true }));
+      render();
+    } catch (e) {
+      banner(`讀不到這台的治理資料：${esc(e.message)}`, "err");
+      $("updated").textContent = `更新失敗 ${new Date().toLocaleTimeString("zh-TW", { hour12: false })}`;
+    }
+  }
+
+  function canAct() { return gov && gov.local && gov.canVote; }
+
+  function render() {
+    const me = gov.voterEk ? nameOf(gov.voterEk) : "";
+    $("updated").textContent = `更新於 ${new Date().toLocaleTimeString("zh-TW", { hour12: false })}・每 20 秒自動更新`;
+    if (!gov.local) {
+      banner(`這個頁面目前<b>只能查看</b>。要用這台節點提案、投票，請在 Windows 的 hiba 目錄執行 <code>bash deploy/hiba_ctl.sh gov-ui &lt;節點&gt;</code>，再用它給的 <code>http://localhost:18092/gov</code> 開啟（等於用 SSH 登入那台再操作）。`, "warn");
+    } else if (!gov.canVote) {
+      banner("這台的錢包目前不能投票：沒有綁定設備，或這台不是有效的 Validator（暫停中）。", "warn");
+    } else {
+      banner("");
+    }
+
+    $("t-me").textContent = gov.canVote ? (me || shortHex(gov.voterEk)) : "不能投票";
+    $("t-me-tile").className = `tile ${gov.canVote ? "ok" : "warn"}`;
+    $("t-me-sub").innerHTML = `錢包 <span class="mono">${esc(shortHex(gov.wallet))}</span>${gov.local ? "・<b>本機連線，可以操作</b>" : "・唯讀"}`;
+
+    const props = gov.proposals || [];
+    const pending = props.filter((p) => p.status === "pending");
+    $("t-pending").textContent = pending.length;
+    $("t-pending-tile").className = `tile ${pending.some((p) => p.canExecute) ? "ok" : ""}`;
+    $("t-pending-sub").textContent = pending.some((p) => p.canExecute) ? "有提案可以執行" : `共 ${gov.proposalCount} 個提案`;
+    const ref = props.find((p) => p.status === "pending" && !p.recovery) || props[0];
+    $("t-quorum").textContent = ref ? `${ref.required}/${ref.voters}` : "–";
+    $("t-quorum-sub").textContent = ref ? "以最近的提案計算（Validator 過半數）" : "";
+    $("t-life").textContent = days(gov.proposalLifetimeSec || 0);
+    $("t-life-sub").textContent = `復原提案延遲 ${days(gov.recoveryDelaySec || 0)}`;
+
+    $("props").innerHTML = props.length ? props.map(rowHtml).join("") : `<tr><td colspan="8" class="muted">還沒有提案</td></tr>`;
+
+    const roles = gov.initiators || [];
+    $("roles").innerHTML = roles.length ? roles.map((r) => `<tr>
+        <td>${esc(nameOf(r.ek))}${r.ek !== "*" ? `<span class="sub2 mono">${esc(shortHex(r.ek))}</span>` : ""}</td>
+        <td>${esc(r.service === "*" ? "所有服務" : r.service)}</td>
+        <td>${canAct() ? `<button class="btn sm" data-revoke-ek="${esc(r.ek)}" data-revoke-svc="${esc(r.service)}">提案收回</button>` : ""}</td></tr>`).join("")
+      : `<tr><td colspan="3" class="muted">沒有任何角色</td></tr>`;
+
+    const c = [
+      ["治理合約", gov.governance], ["ValidatorRegistry", gov.validatorRegistry], ["DeviceWallets", gov.deviceWallets],
+      ["InitiatorRegistry", gov.initiatorRegistry], ["復原金鑰", gov.recoveryKey],
+    ];
+    $("contracts").innerHTML = c.map(([k, v]) => `<tr><th>${esc(k)}</th><td class="mono">${esc(v || "–")}</td></tr>`).join("");
+
+    const show = canAct();
+    if ($("new-panel").hidden === show) {
+      $("new-panel").hidden = !show;
+      if (show) fillDevices();
+    }
+  }
+
+  function rowHtml(p) {
+    const pend = p.status === "pending";
+    const voted = p.myVote && p.myVote !== "none";
+    let time = `提案 ${when(p.createdAt)}<span class="sub2">到期 ${when(p.expiresAt)}</span>`;
+    if (p.recovery) time = `提案 ${when(p.createdAt)}<span class="sub2">可執行 ${when(p.executableAt)}・到期 ${when(p.expiresAt)}</span>`;
+    let acts = "";
+    if (canAct() && pend) {
+      acts = `<div class="acts">
+        ${p.recovery ? "" : `<button class="btn sm" data-vote="approve" data-id="${p.id}" ${voted ? "disabled" : ""}>贊成</button>`}
+        <button class="btn sm danger" data-vote="reject" data-id="${p.id}" ${voted ? "disabled" : ""}>反對</button>
+        ${p.canExecute ? `<button class="btn sm primary" data-vote="execute" data-id="${p.id}">執行</button>` : ""}
+      </div>`;
+    }
+    const by = p.recovery ? "復原金鑰" : nameOf(p.proposerEk);
+    return `<tr>
+      <td>#${p.id}${p.recovery ? `<span class="sub2"><span class="badge b-bad">復原</span></span>` : ""}</td>
+      <td>${badge(STATUS, p.status)}${pend && p.canExecute ? `<span class="sub2">可以執行</span>` : ""}</td>
+      <td class="wrap">${prettyAction(p.action)}<span class="sub2">${esc(p.description)}</span><span class="sub2">${esc(p.targetName || shortHex(p.target))}・提案者 ${esc(by)}</span></td>
+      <td class="num">${p.recovery ? "–" : `${p.approvals}/${p.required}`}</td>
+      <td class="num">${p.rejections}${p.recovery ? `/${p.required}` : ""}</td>
+      <td>${p.myVote ? badge(VOTE, p.myVote) : "–"}</td>
+      <td>${time}</td>
+      <td>${acts}</td></tr>`;
+  }
+
+  // ---------------- 新提案表單
+  function fillDevices() {
+    const sel = $("f-ek");
+    const allowAll = (ACTIONS[$("f-action").value] || [, []])[1].includes("ek*");
+    const keep = sel.value;
+    sel.innerHTML = (allowAll ? `<option value="*">所有 TPM 設備（之後註冊的也算）</option>` : "")
+      + nodes.map((n) => `<option value="${esc(n.ek)}">${esc(n.name)}（${esc(n.ek.slice(0, 8))}…）</option>`).join("")
+      + `<option value="${OTHER}">其他（自己輸入 EK）</option>`;
+    if ([...sel.options].some((o) => o.value === keep)) sel.value = keep;
+    showFields();
+  }
+
+  function showFields() {
+    const fields = (ACTIONS[$("f-action").value] || [, []])[1].map((f) => f.replace("*", ""));
+    const need = new Set(fields);
+    if (need.has("ek") && $("f-ek").value === OTHER) need.add("ektext");
+    document.querySelectorAll("#new-form [data-f]").forEach((el) => { el.hidden = !need.has(el.dataset.f); });
+  }
+
+  function buildRequest() {
+    const action = $("f-action").value;
+    const fields = ACTIONS[action][1].map((f) => f.replace("*", ""));
+    const body = {};
+    const lines = [ACTIONS[action][0]];
+    if (action === "raw") {
+      body.target = $("f-target").value.trim();
+      body.data = $("f-data").value.trim();
+      lines.push(`目標 ${body.target}`, `資料 ${body.data.slice(0, 74)}${body.data.length > 74 ? "…" : ""}`);
+    } else {
+      body.action = action;
+    }
+    if (fields.includes("ek")) {
+      body.ek = $("f-ek").value === OTHER ? $("f-ek-text").value.trim() : $("f-ek").value;
+      lines.push(`設備 ${nameOf(body.ek)}`);
+    }
+    if (fields.includes("service")) { body.service = $("f-service").value.trim(); lines.push(`服務 ${body.service}`); }
+    if (fields.includes("domain")) { body.domain = $("f-domain").value.trim(); lines.push(`網域 ${body.domain}`); }
+    if (fields.includes("representative")) { body.representative = $("f-rep").value === "true"; lines.push(body.representative ? "標記為代表" : "取消代表"); }
+    if (fields.includes("n")) { body.n = $("f-n").value === "" ? -1 : Number($("f-n").value); lines.push(`N = ${$("f-n").value}`); }
+    if (fields.includes("wallet")) { body.wallet = $("f-wallet").value.trim(); lines.push(`新錢包 ${body.wallet}`); }
+    body.description = $("f-desc").value.trim();
+    return { body, lines };
+  }
+
+  async function run(label, fn) {
+    busy = true;
+    document.querySelectorAll("button").forEach((b) => { b.dataset.was = b.disabled ? "1" : ""; b.disabled = true; });
+    result(`${label}：送出中，等交易上鏈…`, "");
+    try {
+      const r = await fn();
+      result(`${label}${r && r.label ? ` ${r.label}` : ""}：完成${r && r.tx ? `（tx ${r.tx.slice(0, 12)}…）` : ""}`, "ok");
+      return true;
+    } catch (e) {
+      result(`${label}：失敗 — ${e.message}`, "err");
+      return false;
+    } finally {
+      busy = false;
+      document.querySelectorAll("button").forEach((b) => { b.disabled = b.dataset.was === "1"; });
+      load();
+    }
+  }
+
+  $("f-action").innerHTML = Object.entries(ACTIONS).map(([k, [t]]) => `<option value="${k}">${esc(t)}</option>`).join("");
+  $("f-action").addEventListener("change", fillDevices);
+  $("f-ek").addEventListener("change", showFields);
+
+  $("new-form").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    if (!canAct()) return;
+    const { body, lines } = buildRequest();
+    const me = nameOf(gov.voterEk);
+    if (!confirm(`用 ${me} 的錢包送出提案：\n\n${lines.join("\n")}\n說明：${body.description || "（自動摘要）"}\n\n提案者自動算一票贊成。`)) return;
+    const ok = await run("提案", () => post("/api/gov/propose", body)
+      .then((r) => ({ ...r, label: r.proposalId != null ? `#${r.proposalId}` : "" })));
+    if (ok) $("f-desc").value = "";
+  });
+
+  document.addEventListener("click", async (ev) => {
+    const b = ev.target.closest("button[data-vote], button[data-revoke-ek]");
+    if (!b || !canAct()) return;
+    if (b.dataset.revokeEk) {
+      $("f-action").value = "revokeInitiator";
+      fillDevices();
+      $("f-ek").value = b.dataset.revokeEk;
+      showFields();
+      $("f-service").value = b.dataset.revokeSvc;
+      $("new-panel").scrollIntoView({ behavior: "smooth" });
+      $("f-desc").focus();
+      return;
+    }
+    const id = b.dataset.id, op = b.dataset.vote;
+    const word = { approve: "贊成", reject: "反對", execute: "執行" }[op];
+    const p = (gov.proposals || []).find((x) => String(x.id) === id);
+    const what = p ? `\n\n${p.action.replace(/\b[0-9A-F]{64}\b/g, nameOf)}\n${p.description}` : "";
+    const note = op === "execute" ? "\n\n執行後鏈上的設定立即改變。" : "\n\n每台一票，投了不能改。";
+    if (!confirm(`用 ${nameOf(gov.voterEk)} 的錢包對提案 #${id} 投「${word}」？${what}${note}`)) return;
+    $("result").scrollIntoView({ behavior: "smooth", block: "center" });
+    run(`#${id} ${word}`, () => post(`/api/gov/${id}/${op}`));
+  });
+
+  load();
+  setInterval(load, 20000);
+})();
+</script>
+</body>
+</html>

@@ -7,9 +7,12 @@
 #   --rollback   換回上一次部署前備份的 jar
 #   --hiba DIR   HiBA 目錄（預設 ~/HiBA）
 #   --dist DIR   給節點自動更新用的目錄（預設 ~/hiba_dist）
+#   --key FILE   發版簽章用的管理員私鑰（預設 /home/user/.hiba_admin.key，root 才讀得到；之後移到 USB 就改這裡）
+#   --no-sign    不簽章（節點的自動更新若是 enforce 模式會拒絕這一版）
 #
 # 會做的事：
 #   1. mvn package（約數分鐘）
+#   1b. 用管理員私鑰簽 jar（<HiBA>/hiba-core-0.0.1.jar.sig，節點驗證後才換版；簽失敗就停止，不動執行中的 HiBA）
 #   2. 停止 hiba.service → 備份舊 jar 到 <HiBA>/.backup-deploy/（保留最近 5 份）→ 換 jar
 #      → 同步 ~/hiba_dist 的 jar 與 .sh（節點會自動更新到這一版）
 #   3. 設定 logrotate 輪替 <HiBA>/logs/*startup.log（java 主控台輸出，log4j2 不會輪替它）
@@ -23,6 +26,8 @@ HIBA="$HOME/HiBA"
 DIST="$HOME/hiba_dist"
 BUILD=1
 ROLLBACK=0
+SIGN=1
+KEY_FILE="/home/user/.hiba_admin.key"
 UNIT="hiba.service"
 JAR="hiba-core-0.0.1.jar"
 PORT=8092
@@ -40,7 +45,9 @@ while [ $# -gt 0 ]; do
         --rollback) ROLLBACK=1; shift ;;
         --hiba) HIBA="$2"; shift 2 ;;
         --dist) DIST="$2"; shift 2 ;;
-        -h|--help) sed -n '2,19p' "$0"; exit 0 ;;
+        --key) KEY_FILE="$2"; shift 2 ;;
+        --no-sign) SIGN=0; shift ;;
+        -h|--help) sed -n '2,23p' "$0"; exit 0 ;;
         *) fail "不認得的選項: $1" ;;
     esac
 done
@@ -53,6 +60,25 @@ sudo -v || fail "需要 sudo"
 
 stop_hiba() {
     sudo systemctl stop "$UNIT" && ok "已停止 $UNIT"
+}
+
+# sign_jar <工具 jar> <要簽的 jar> <輸出 .sig>：用工具 jar 裡的 JarSignature 簽
+# （私鑰只有 root 讀得到，所以用 sudo；私鑰不會出現在指令列）
+sign_jar() {
+    local tool="$1" jar="$2" out="$3" java_bin tmp
+    java_bin="$(command -v java)" || { warn "找不到 java"; return 1; }
+    sudo test -r "$KEY_FILE" || { warn "讀不到私鑰 $KEY_FILE（用 --key 指定；暫時不簽用 --no-sign）"; return 1; }
+    tmp="$(mktemp)"
+    if sudo "$java_bin" -cp "$tool" org.gslab.security.JarSignature sign "$jar" "$KEY_FILE" "$tmp.sig" | tail -1 | sed 's/^/  /' \
+        && sudo test -s "$tmp.sig"; then
+        sudo cat "$tmp.sig" > "$out" && sudo rm -f "$tmp.sig" "$tmp"
+        # 自己驗一次（和節點用一樣的程式）
+        "$java_bin" -cp "$tool" org.gslab.security.JarSignature verify "$jar" "$out" | tail -1 | grep -q '^OK' \
+            || { warn "簽章檔驗證失敗"; rm -f "$out"; return 1; }
+        return 0
+    fi
+    sudo rm -f "$tmp.sig" "$tmp"
+    return 1
 }
 
 # 等到 /api/nodes 回應 JSON；回傳 0 表示成功
@@ -115,8 +141,21 @@ if [ "$ROLLBACK" = 1 ]; then
     step "回復上一版"
     LAST="$(ls -t "$BACKUP_DIR"/hiba-core-*.jar 2>/dev/null | head -1)"
     [ -n "$LAST" ] || fail "$BACKUP_DIR 裡沒有備份"
+    # 節點拒絕比目前安裝版更早簽的 jar，所以回復也要用現在的時間重新簽一次。
+    # 用目前執行中的 jar 裡的簽章程式（備份的舊 jar 可能還沒有 JarSignature）
+    SIG_NEW="$(mktemp)"
+    if [ "$SIGN" = 1 ]; then
+        sign_jar "$HIBA/$JAR" "$LAST" "$SIG_NEW" || fail "簽章失敗，沒有回復（暫時不簽用 --no-sign）"
+        unzip -l "$LAST" 2>/dev/null | grep -q 'org/gslab/security/JarSignature.class' \
+            || warn "這個舊版還沒有簽章驗證功能：節點換回它之後，下次更新不會驗證簽章"
+    fi
     stop_hiba
     cp -p "$LAST" "$HIBA/$JAR" && ok "已換回 $LAST"
+    if [ -s "$SIG_NEW" ]; then
+        mv -f "$SIG_NEW" "$HIBA/$JAR.sig" && ok "已重新簽章（節點驗證後會換回這一版）"
+    else
+        rm -f "$SIG_NEW" "$HIBA/$JAR.sig"
+    fi
     cp "$HIBA/$JAR" "$DIST/$JAR" 2>/dev/null && ok "已同步到 $DIST（節點會自動換回這一版）"
     sudo systemctl start "$UNIT"
     if wait_ready; then show_status; else show_failure; exit 1; fi
@@ -133,6 +172,16 @@ fi
 NEW_MD5="$(md5sum "$NEW" | cut -d' ' -f1)"
 ok "新 jar：$NEW_MD5"
 
+NEW_SIG="$NEW.sig"
+rm -f "$NEW_SIG"
+if [ "$SIGN" = 1 ]; then
+    step "1b. 發版簽章（管理員私鑰）"
+    sign_jar "$NEW" "$NEW" "$NEW_SIG" || fail "簽章失敗，沒有動到執行中的 HiBA（暫時不簽用 --no-sign）"
+    ok "已簽章：$NEW_SIG"
+else
+    warn "--no-sign：這一版沒有簽章"
+fi
+
 step "2. 換 jar"
 mkdir -p "$BACKUP_DIR"
 if [ -f "$HIBA/$JAR" ] && [ "$(md5sum "$HIBA/$JAR" | cut -d' ' -f1)" = "$NEW_MD5" ]; then
@@ -147,6 +196,8 @@ if [ -f "$HIBA/$JAR" ]; then
 fi
 cp "$NEW" "$HIBA/$JAR" || { sudo systemctl start "$UNIT"; fail "複製 jar 失敗，已用舊 jar 重新啟動"; }
 ok "已換上新 jar"
+# 簽章檔放在 jar 旁邊，/dist/hiba-core-0.0.1.jar.sig 提供給節點；沒簽就拿掉舊的，免得配錯 jar
+if [ -f "$NEW_SIG" ]; then cp "$NEW_SIG" "$HIBA/$JAR.sig"; else rm -f "$HIBA/$JAR.sig"; fi
 if [ -d "$DIST" ]; then
     cp "$HIBA/$JAR" "$DIST/$JAR" && cp "$SRC"/deploy/hiba_dist/*.sh "$DIST/" \
         && ok "已同步 $DIST 的 jar 與 .sh（節點會自動更新到這一版）" \

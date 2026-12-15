@@ -43,6 +43,19 @@ public final class DistJar {
         return runningJar();
     }
 
+    /**
+     * @return jar 旁邊的發版簽章檔（{@code <jar>.sig}，見 {@link org.gslab.security.JarSignature}）；沒有時回傳 null。
+     * Pi 由 deploy_acct.sh 產生；節點的自動更新程式在驗證通過、換版後把它放在 jar 旁邊，所以每台都能轉提供。
+     */
+    public static File sigFile() {
+        File jar = file();
+        if (jar == null) {
+            return null;
+        }
+        File f = new File(jar.getPath() + ".sig");
+        return f.isFile() ? f : null;
+    }
+
     /** @return 目前這個程式執行的 jar；從 IDE / classes 目錄執行時回傳 null */
     public static File runningJar() {
         try {

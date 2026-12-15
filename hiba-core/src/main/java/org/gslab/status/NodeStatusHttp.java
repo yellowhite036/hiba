@@ -57,6 +57,9 @@ import org.slf4j.LoggerFactory;
  * <p>每台都有：GET /besu 區塊鏈狀態網頁（Validator、各 Besu 節點高度與 peers、出塊者）；GET /api/besu 由 accounting server
  * 回答（{@link BesuStatus}），一般節點轉送過去；POST /api/besu 由節點送本機 Besu 的狀態給 accounting server。
  * GET /topology 區塊鏈拓撲網頁（Broker 階層／實體網段／P2P 共識，加上每個區塊的出塊者與簽章者）。</p>
+ * <p>每台都有：GET /gov 治理投票網頁，資料是這台自己的 /api/gov。任何人都能看；提案、投票只接受本機連線
+ * （從別台用 SSH 通道：hiba_ctl.sh gov-ui &lt;節點&gt;），並要求 X-HiBA-Gov 標頭與 localhost 的 Host，
+ * 擋掉瀏覽器裡其他網站代送的請求。</p>
  * <p>一般節點上：同樣提供 GET / 、GET /nodes 網頁，GET /api/nodes 與 DELETE /api/nodes/{name}
  * 轉送給 env.json 設定的 accounting server，所以從任何一台節點都能看狀態頁。</p>
  */
@@ -67,9 +70,13 @@ public final class NodeStatusHttp {
     private static final String CHAIN_PAGE_RESOURCE = "/web/chain.html";
     private static final String BESU_PAGE_RESOURCE = "/web/besu.html";
     private static final String TOPOLOGY_PAGE_RESOURCE = "/web/topology.html";
+    private static final String GOV_PAGE_RESOURCE = "/web/gov.html";
+    /** 提案、投票必須帶這個標頭：瀏覽器跨網站送不出自訂標頭（會先 preflight，這裡不回 CORS） */
+    static final String GOV_HEADER = "X-HiBA-Gov";
     private static final String NODE_PATH_PREFIX = "/api/nodes/";
     private static final String DIST_JAR_PATH = "/dist/" + DistJar.FILE_NAME;
     private static final String DIST_MD5_PATH = DIST_JAR_PATH + ".md5";
+    private static final String DIST_SIG_PATH = DIST_JAR_PATH + ".sig";
 
     private NodeStatusHttp() {}
 
@@ -108,6 +115,11 @@ public final class NodeStatusHttp {
             } else {
                 proxyToAcct(ctx, "GET", path, false);
             }
+            return true;
+        }
+        if (HttpMethod.GET.equals(request.method()) && ("/gov".equals(path) || "/gov/".equals(path))) {
+            // 治理投票網頁：每台都提供，顯示這台的投票身分；按鈕只在本機連線（或 SSH 通道）時可用
+            sendHtml(ctx, GOV_PAGE_RESOURCE);
             return true;
         }
         if (HttpMethod.GET.equals(request.method()) && ("/besu".equals(path) || "/besu/".equals(path))) {
@@ -160,6 +172,9 @@ public final class NodeStatusHttp {
             case DIST_JAR_PATH:
                 distJar(ctx);
                 return true;
+            case DIST_SIG_PATH:
+                distSig(ctx);
+                return true;
             default:
                 return false;
         }
@@ -193,6 +208,9 @@ public final class NodeStatusHttp {
                     return true;
                 case DIST_JAR_PATH:
                     distJar(ctx);
+                    return true;
+                case DIST_SIG_PATH:
+                    distSig(ctx);
                     return true;
                 default:
                     return false;
@@ -406,6 +424,25 @@ public final class NodeStatusHttp {
         }
     }
 
+    /** jar 的發版簽章（JSON）；沒有簽章時 404，節點的自動更新程式依設定決定要不要照樣換版 */
+    private static void distSig(ChannelHandlerContext ctx) {
+        File f = DistJar.sigFile();
+        byte[] body = null;
+        if (f != null) {
+            try {
+                body = java.nio.file.Files.readAllBytes(f.toPath());
+            } catch (IOException e) {
+                logger.atWarn().log("Cannot read {}: {}", f, e.getMessage());
+            }
+        }
+        if (body == null) {
+            send(ctx, HttpResponseStatus.NOT_FOUND, "text/plain; charset=UTF-8",
+                    "no signature\n".getBytes(StandardCharsets.UTF_8));
+        } else {
+            send(ctx, HttpResponseStatus.OK, "application/json; charset=UTF-8", body);
+        }
+    }
+
     /** 用 FileRegion 直接從檔案送出，不把整個 jar 讀進記憶體 */
     private static void distJar(ChannelHandlerContext ctx) {
         File f = DistJar.file();
@@ -515,6 +552,14 @@ public final class NodeStatusHttp {
                 && a.getAddress() != null
                 && a.getAddress().isLoopbackAddress();
         String method = request.method().name();
+        if (local && !"GET".equals(method)
+                && !browserSafe(request.headers().get(GOV_HEADER), request.headers().get(HttpHeaderNames.HOST))) {
+            send(ctx, HttpResponseStatus.FORBIDDEN, "application/json; charset=UTF-8",
+                    new JSONObject().put("error", "Proposals and votes need the " + GOV_HEADER
+                            + " header and a localhost Host (use hiba_ctl.sh gov or the /gov page)")
+                            .toString().getBytes(StandardCharsets.UTF_8));
+            return;
+        }
         String body = request.content().toString(StandardCharsets.UTF_8); // request 在回傳後就會被釋放，先讀出來
         GOV_EXECUTOR.execute(() -> {
             GovernanceClient.Reply r;
@@ -526,6 +571,19 @@ public final class NodeStatusHttp {
             send(ctx, HttpResponseStatus.valueOf(r.status()), "application/json; charset=UTF-8",
                     r.body().toString(2).getBytes(StandardCharsets.UTF_8));
         });
+    }
+
+    /**
+     * 本機來的提案／投票是不是真的由這台的使用者送出：要有 {@link #GOV_HEADER}（擋跨網站表單與 fetch），
+     * Host 要是 localhost／127.0.0.1／[::1]（擋 DNS rebinding：惡意網域解析到 127.0.0.1 時 Host 是那個網域）。
+     */
+    static boolean browserSafe(String govHeader, String host) {
+        if (govHeader == null || govHeader.isBlank() || host == null) {
+            return false;
+        }
+        // 主機名稱後面只能接 :埠
+        String h = host.trim().toLowerCase().replaceFirst(":[0-9]{1,5}$", "");
+        return h.equals("localhost") || h.equals("127.0.0.1") || h.equals("[::1]");
     }
 
     private static String param(QueryStringDecoder query, String name) {
