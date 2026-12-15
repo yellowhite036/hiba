@@ -24,6 +24,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import org.gslab.authorization.AuthorizationCertificate.ValidatorSignature;
 import org.gslab.authorization.ValidatorRegistryClient.Validator;
@@ -460,6 +461,135 @@ class AuthorizationServiceTest {
     }
 
     // =====================================================================
+    // 任務安全閘門：決策介面與拒絕聲明（第 2a 階段）
+    // =====================================================================
+
+    @Test
+    @DisplayName("拒簽時附上 TPM 簽名的拒絕聲明，broker 驗證後收下")
+    void refusalIsSignedAndVerified() throws Exception {
+        actAsValidator("V1");
+        AuthorizationService restricted = new AuthorizationService(
+                config("enforce", List.of("BlockchainFileProtect")), chain, registry);
+        AuthorizationCertificate c = cert(task());
+
+        AuthorizationService.Rejection r = rejection(() -> restricted.evaluateAndSign(c));
+
+        assertThat(r.check).isEqualTo("service");
+        assertThat(r.refusal).isNotNull();
+        assertThat(r.refusal.validatorId()).isEqualTo("V1");
+        assertThat(r.refusal.reason()).contains("service 'getFile' not allowed");
+        assertThat(TPMService.verifyWithJavaCrypto(KEYS.get("V1").getPublic(), r.refusal.signingPayload(),
+                        Base64.getDecoder().decode(r.refusal.signature)))
+                .isTrue();
+        // 經過 JSON（HTTP 403 或轉送）後仍能驗證
+        Refusal back = Refusal.fromJson(new org.json.JSONObject(r.refusal.toJson().toString()));
+        assertThat(service.verifiedRefusals(List.of(back), c, registry.current().get(), Set.of()))
+                .extracting(Refusal::validatorId)
+                .containsExactly("V1");
+    }
+
+    @Test
+    @DisplayName("提出者簽章不正確、自己不在名單、重放 → 不簽拒絕聲明（不讓任何人都能叫 TPM 簽東西）")
+    void noRefusalForUnauthenticatedRequests() throws Exception {
+        actAsValidator("V1");
+        AuthorizationCertificate forged = cert(task());
+        forged.requesterSignature = sign("X", forged.signingPayload());
+        assertThat(rejection(() -> service.evaluateAndSign(forged)).refusal).isNull();
+
+        // 過期但提出者簽章正確 → 有聲明
+        AuthorizationCertificate expired = cert(task());
+        expired.issuedAt -= 600_000;
+        expired.expiresAt = expired.issuedAt + 300_000;
+        expired.requesterSignature = sign("R", expired.signingPayload());
+        AuthorizationService.Rejection er = rejection(() -> service.evaluateAndSign(expired));
+        assertThat(er.check).isEqualTo("validity");
+        assertThat(er.refusal).isNotNull();
+
+        AuthorizationCertificate c = cert(task());
+        service.evaluateAndSign(c);
+        assertThat(rejection(() -> service.evaluateAndSign(c)).refusal).as("重放").isNull();
+
+        actAsValidator("X");
+        assertThat(rejection(() -> service.evaluateAndSign(cert(task()))).refusal).isNull();
+    }
+
+    @Test
+    @DisplayName("broker 丟掉偽造的拒絕聲明：改過理由、別張憑證、不在名單、同一台也簽了章、重複")
+    void forgedRefusalsAreDropped() throws Exception {
+        actAsValidator("V1");
+        AuthorizationService restricted = new AuthorizationService(
+                config("enforce", List.of("BlockchainFileProtect")), chain, registry);
+        AuthorizationCertificate c = cert(task());
+        Refusal good = rejection(() -> restricted.evaluateAndSign(c)).refusal;
+        ValidatorSet set = registry.current().get();
+
+        Refusal edited = Refusal.fromJson(good.toJson().put("reason", "made up"));
+        Refusal otherCert = Refusal.fromJson(good.toJson().put("certificateId", "other"));
+        actAsValidator("X");
+        Refusal byX = Refusal.create(c, "X", "NewNode-X", Decision.reject("service", "no"), 1L,
+                HiBAInitial.tpmService::sign);
+
+        assertThat(service.verifiedRefusals(List.of(edited, otherCert, byX), c, set, Set.of())).isEmpty();
+        assertThat(service.verifiedRefusals(List.of(good), c, set, Set.of("V1"))).as("V1 也簽了章").isEmpty();
+        assertThat(service.verifiedRefusals(List.of(good, good), c, set, Set.of())).hasSize(1);
+        assertThatThrownBy(() -> Refusal.fromJson(good.toJson().put("reason", "a\nb")))
+                .hasMessageContaining("malformed");
+    }
+
+    @Test
+    @DisplayName("可插拔檢查：REVIEW 在人工核准流程完成前一律不簽；自訂 REJECT 的名稱與理由寫進拒絕聲明")
+    void pluggableChecks() throws Exception {
+        actAsValidator("V1");
+        service.addCheck((cert, set) -> "getFile".equals(cert.serviceName)
+                ? Decision.review("safety", "operator must approve file reads")
+                : Decision.pass("safety"));
+        AuthorizationService.Rejection r = rejection(() -> service.evaluateAndSign(cert(task())));
+        assertThat(r.getMessage()).contains("needs operator review").contains("operator must approve");
+        assertThat(r.refusal.check()).isEqualTo("safety");
+
+        AuthorizationService other = new AuthorizationService(config("enforce", List.of()), chain, registry);
+        other.addCheck((cert, set) -> Decision.reject("capability", "target has no GPU"));
+        assertThat(rejection(() -> other.evaluateAndSign(cert(task()))).refusal.describe())
+                .isEqualTo("NewNode-141 (capability): target has no GPU");
+
+        // 檢查本身出錯 → 視為拒絕，不會簽
+        AuthorizationService broken = new AuthorizationService(config("enforce", List.of()), chain, registry);
+        broken.addCheck((cert, set) -> {
+            throw new IllegalStateException("boom");
+        });
+        assertThat(rejection(() -> broken.evaluateAndSign(cert(task()))).getMessage()).contains("boom");
+    }
+
+    @Test
+    @DisplayName("Decision.combine：REJECT 優先，其次 REVIEW；全部通過時合併說明")
+    void combineDecisions() {
+        assertThat(Decision.combine(List.of(
+                        Decision.pass("a", "note a"), Decision.review("b", "rb"), Decision.reject("c", "rc"))))
+                .isEqualTo(Decision.reject("c", "rc"));
+        assertThat(Decision.combine(List.of(Decision.review("b", "rb"), Decision.review("d", "rd"))).check())
+                .isEqualTo("b");
+        Decision all = Decision.combine(List.of(Decision.pass("a", "x"), Decision.pass("b"), Decision.pass("c", "y")));
+        assertThat(all.passed()).isTrue();
+        assertThat(all.reason()).isEqualTo("x; y");
+    }
+
+    @Test
+    @DisplayName("轉送回覆帶拒絕聲明，經過 Java 序列化不變；沒有聲明時回傳空清單")
+    void relayResponseCarriesRefusals() throws Exception {
+        org.gslab.message_hiba.AuthSignResponse resp = new org.gslab.message_hiba.AuthSignResponse(
+                "c1", List.of(), List.of("n"), List.of("{\"format\":\"HIBA-REFUSAL-V1\"}"));
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        try (ObjectOutputStream oos = new ObjectOutputStream(bos)) {
+            oos.writeObject(resp);
+        }
+        try (ObjectInputStream ois = new ObjectInputStream(new ByteArrayInputStream(bos.toByteArray()))) {
+            org.gslab.message_hiba.AuthSignResponse back = (org.gslab.message_hiba.AuthSignResponse) ois.readObject();
+            assertThat(back.getRefusals()).hasSize(1);
+        }
+        assertThat(new org.gslab.message_hiba.AuthSignResponse("c2", List.of(), List.of()).getRefusals()).isEmpty();
+    }
+
+    // =====================================================================
     // 任務雜湊
     // =====================================================================
 
@@ -603,6 +733,20 @@ class AuthorizationServiceTest {
         try (ObjectInputStream ois = new ObjectInputStream(new ByteArrayInputStream(bos.toByteArray()))) {
             return (Map<String, Object>) ois.readObject();
         }
+    }
+
+    @FunctionalInterface
+    private interface Call {
+        void run() throws Exception;
+    }
+
+    private static AuthorizationService.Rejection rejection(Call call) throws Exception {
+        try {
+            call.run();
+        } catch (AuthorizationService.Rejection r) {
+            return r;
+        }
+        throw new AssertionError("expected a rejection");
     }
 
     private static void assertRejected(AuthorizationService.Verdict v, String reasonPart) {

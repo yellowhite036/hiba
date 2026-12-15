@@ -17,7 +17,7 @@ import org.json.JSONObject;
  * <pre>
  * POST /auth/sign   body = 授權請求 JSON（AuthorizationCertificate，不含 validator 簽章）
  *   200 {"validatorId": EK, "signature": Base64}
- *   403 {"error": 不簽的理由}
+ *   403 {"error": 不簽的理由, "refusal": 簽過名的拒絕聲明（Refusal，提出者簽章正確時才有）}
  * GET  /auth/status  這台的 Validator 身分（除錯用）
  * </pre>
  *
@@ -79,7 +79,11 @@ final class ValidatorSignServer {
                 log.info(
                         "[Auth] Refused to sign certificate {} from {}: {}",
                         cert.shortId(), ex.getRemoteAddress().getAddress().getHostAddress(), r.getMessage());
-                reply(ex, 403, new JSONObject().put("error", r.getMessage()));
+                JSONObject out = new JSONObject().put("error", r.getMessage());
+                if (r.refusal != null) {
+                    out.put("refusal", r.refusal.toJson()); // TPM 簽名的拒絕聲明，broker 會驗證
+                }
+                reply(ex, 403, out);
             }
         } catch (Exception e) {
             log.debug("[Auth] Bad sign request: {}", e.getMessage());

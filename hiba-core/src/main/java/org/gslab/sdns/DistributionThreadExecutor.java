@@ -399,8 +399,18 @@ public class DistributionThreadExecutor implements Runnable {
                         if (initiator != null) {
                             taskMap.put(InitiatorStamp.KEY, initiator);
                         }
-                        // M1：附上多個 Validator 簽署的授權憑證（mode=off 時不做事）
-                        AuthorizationService.get().attach(taskMap, nodeName, requestId, requestName, serviceName);
+                        // M1：附上多個 Validator 簽署的授權憑證（mode=off 時不做事）；簽章數與拒絕聲明記在任務紀錄
+                        String trackId = String.valueOf(requestId);
+                        AuthorizationService auth = AuthorizationService.get();
+                        if (auth.isEnabled()) {
+                            TaskTracker.get().state(trackId, TaskTracker.State.AUTHORIZING);
+                        }
+                        AuthorizationService.AttachResult ar =
+                                auth.attach(taskMap, nodeName, requestId, requestName, serviceName);
+                        if (auth.isEnabled()) {
+                            TaskTracker.get().authorization(trackId, nodeName, ar.toJson());
+                            TaskTracker.get().state(trackId, TaskTracker.State.DISTRIBUTING);
+                        }
                         clientChannel.writeAndFlush(new TaskStartMessage(requestName, requestId, taskMap));
                         TaskTracker.get().assigned(String.valueOf(requestId), nodeName);
                     } else {

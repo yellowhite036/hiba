@@ -57,6 +57,8 @@ public final class AuthorizationService {
     /** validator 端簽過的憑證 nonce → 到期時間 */
     private final Map<String, Long> signedNonces = new ConcurrentHashMap<>();
     private ValidatorSignServer server;
+    /** Validator 簽章前的檢查（{@link #evaluate}） */
+    private final List<TaskCheck> checks;
     /** 發起者角色（鏈上 InitiatorRegistry）；沒有設定位址時為 null＝不檢查角色 */
     private volatile InitiatorRoles roles;
     /** 上層 broker 的 EK（非 Validator 節點用來自動決定網域）；測試可替換 */
@@ -65,6 +67,50 @@ public final class AuthorizationService {
     private volatile String lastDomainNote = "";
 
     public record Verdict(boolean ok, String reason, int validSignatures, int required) {}
+
+    /**
+     * broker 收集簽章的結果。
+     *
+     * @param attached   憑證是否已放進任務（false：授權關閉、名單或 TPM 不可用）
+     * @param signatures 有效的 Validator 簽章數
+     * @param majority   是否有任一網域達到過半數（執行節點以自己所屬網域判斷，這裡只是預估）
+     * @param summary    各網域簽章數，例如 "default 3/5 (need 3)"
+     * @param refusals   驗證過簽章的拒絕聲明
+     * @param notes      沒回應、轉送失敗等說明（未簽名，僅供除錯）
+     */
+    public record AttachResult(
+            boolean attached, int signatures, boolean majority, String summary, List<Refusal> refusals,
+            List<String> notes) {
+
+        static AttachResult none(String why) {
+            return new AttachResult(false, 0, false, why, List.of(), List.of());
+        }
+
+        /** 給 /api/tasks 的摘要（拒絕聲明附完整內容與簽章，任何人都能重新驗證） */
+        public JSONObject toJson() {
+            org.json.JSONArray rs = new org.json.JSONArray();
+            for (Refusal r : refusals) {
+                rs.put(r.toJson());
+            }
+            JSONObject o = new JSONObject()
+                    .put("attached", attached)
+                    .put("signatures", signatures)
+                    .put("majority", majority)
+                    .put("summary", summary);
+            if (!rs.isEmpty()) {
+                o.put("refusals", rs);
+            }
+            if (!notes.isEmpty()) {
+                o.put("notes", new org.json.JSONArray(notes));
+            }
+            return o;
+        }
+    }
+
+    /** 直接 HTTP 向一台 Validator 要簽章的回覆 */
+    private record Answer(ValidatorSignature signature, Refusal refusal) {
+        static final Answer NONE = new Answer(null, null);
+    }
 
     private AuthorizationService(AuthorizationConfig config, Web3BlockchainService chain) {
         this(config, chain, config.isEnabled() ? new ValidatorRegistryClient(chain, config.getValidatorRegistry()) : null);
@@ -84,6 +130,7 @@ public final class AuthorizationService {
         this.config = config;
         this.chain = chain;
         this.registry = registry;
+        this.checks = defaultChecks();
         this.http = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofMillis(config.getSignTimeoutMs()))
                 .build();
@@ -217,23 +264,24 @@ public final class AuthorizationService {
     /**
      * 為送往 targetNode 的任務收集 Validator 簽章，把憑證放進 taskMap 的 "authorization"。
      * 要在 taskMap 最後一次修改之後、送出之前呼叫。失敗不會丟例外，只是不附憑證或簽章不足。
+     * 是否執行仍由執行節點自己驗證決定；這裡的結果只用來記錄（{@code /api/tasks}）。
      */
-    public void attach(
+    public AttachResult attach(
             Map<String, Object> taskMap, String targetNode, Object requestId, String requestName, String serviceName) {
         if (!isEnabled() || taskMap == null) {
-            return;
+            return AttachResult.none("authorization off");
         }
         try {
             Optional<ValidatorSet> setOpt = registry.current();
             if (setOpt.isEmpty()) {
                 log.warn("[Auth] Validator set unavailable, task for {} sent without authorization", targetNode);
-                return;
+                return AttachResult.none("validator set unavailable");
             }
             ValidatorSet set = setOpt.get();
             TPMService tpm = HiBAInitial.tpmService;
             if (tpm == null) {
                 log.warn("[Auth] No TPM service, cannot sign authorization request");
-                return;
+                return AttachResult.none("no TPM");
             }
             long now = System.currentTimeMillis();
             AuthorizationCertificate cert = new AuthorizationCertificate();
@@ -258,6 +306,7 @@ public final class AuthorizationService {
             List<Validator> vs = new ArrayList<>(set.active().values());
             Set<String> seen = new HashSet<>();
             List<String> notes = new ArrayList<>();
+            List<Refusal> rawRefusals = new ArrayList<>();
             AuthorizationConfig.Transport transport = config.getSignTransport();
 
             // 1. 沿 HiBA 既有連線轉送（預設）。每個簽章都要是名單上的 Validator，且能用鏈上公鑰驗證
@@ -274,11 +323,12 @@ public final class AuthorizationService {
                     }
                 }
                 notes.addAll(c.notes());
+                rawRefusals.addAll(c.refusals());
             }
 
             // 2. 直接 HTTP（transport=http，或 both 時補上還缺的 Validator）
             if (transport != AuthorizationConfig.Transport.NETTY) {
-                List<CompletableFuture<Optional<ValidatorSignature>>> futures = new ArrayList<>();
+                List<CompletableFuture<Answer>> futures = new ArrayList<>();
                 for (Validator v : vs) {
                     if (!seen.contains(v.ekFingerprint())) {
                         futures.add(requestSignature(v, body, payload));
@@ -291,18 +341,21 @@ public final class AuthorizationService {
                     } catch (TimeoutException e) {
                         log.debug("[Auth] Some validators did not answer within {} ms", config.getSignTimeoutMs());
                     }
-                    for (CompletableFuture<Optional<ValidatorSignature>> f : futures) {
+                    for (CompletableFuture<Answer> f : futures) {
                         if (f.isDone() && !f.isCompletedExceptionally()) {
-                            f.getNow(Optional.empty()).ifPresent(sig -> {
-                                if (seen.add(sig.validatorId())) {
-                                    cert.signatures.add(sig);
-                                }
-                            });
+                            Answer a = f.getNow(Answer.NONE);
+                            if (a.signature() != null && seen.add(a.signature().validatorId())) {
+                                cert.signatures.add(a.signature());
+                            }
+                            if (a.refusal() != null) {
+                                rawRefusals.add(a.refusal());
+                            }
                         }
                     }
                 }
             }
             taskMap.put(AuthorizationCertificate.TASK_KEY, cert.toMap());
+            List<Refusal> refusals = verifiedRefusals(rawRefusals, cert, set, seen);
             // 各網域收到的有效簽章（執行節點以「自己所屬網域」的過半數判斷）
             Map<String, Integer> byDomain = new java.util.TreeMap<>();
             for (Validator v : vs) {
@@ -328,24 +381,59 @@ public final class AuthorizationService {
                         .append(need)
                         .append(')');
             }
+            String refusalNote = refusals.isEmpty()
+                    ? ""
+                    : " — refused by " + refusals.stream().map(Refusal::describe)
+                            .collect(java.util.stream.Collectors.joining("; "));
             if (anyMajority) {
                 log.info(
-                        "[Auth] Certificate {} for {} ({}): {} (set v{})",
-                        cert.shortId(), targetNode, serviceName, summary, set.version());
+                        "[Auth] Certificate {} for {} ({}): {} (set v{}){}",
+                        cert.shortId(), targetNode, serviceName, summary, set.version(), refusalNote);
             } else {
                 log.warn(
-                        "[Auth] Certificate {} for {} ({}) has no domain majority: {} (set v{}){}",
-                        cert.shortId(), targetNode, serviceName, summary, set.version(),
+                        "[Auth] Certificate {} for {} ({}) has no domain majority: {} (set v{}){}{}",
+                        cert.shortId(), targetNode, serviceName, summary, set.version(), refusalNote,
                         notes.isEmpty() ? "" : " — " + String.join("; ", notes));
             }
+            return new AttachResult(
+                    true, cert.signatures.size(), anyMajority, summary.toString(), refusals, notes);
         } catch (Exception e) {
             log.warn("[Auth] Failed to build authorization for {}: {}", targetNode, e.getMessage());
+            return AttachResult.none("failed: " + e.getMessage());
         }
     }
 
-    private CompletableFuture<Optional<ValidatorSignature>> requestSignature(Validator v, String body, byte[] payload) {
+    /**
+     * 只留下真的由名單上的 Validator 為「這一張」憑證簽的拒絕聲明（每台一份；同一台同時簽了章的不算拒絕）。
+     * 轉送節點捏造或修改的聲明驗不過，會被丟掉。
+     */
+    List<Refusal> verifiedRefusals(
+            List<Refusal> raw, AuthorizationCertificate cert, ValidatorSet set, Set<String> signedBy) {
+        List<Refusal> out = new ArrayList<>();
+        Set<String> from = new HashSet<>();
+        for (Refusal r : raw) {
+            boolean ok = r != null
+                    && cert.certificateId.equals(r.certificateId)
+                    && cert.taskDigest.equals(r.taskDigest)
+                    && cert.requestId.equals(r.requestId)
+                    && cert.targetNode.equals(r.targetNode)
+                    && cert.serviceName.equals(r.serviceName)
+                    && set.contains(r.validatorId)
+                    && !signedBy.contains(r.validatorId)
+                    && verifySignature(r.validatorId, r.signingPayload(), r.signature);
+            if (!ok) {
+                log.warn("[Auth] Dropped invalid refusal statement claiming validator {}",
+                        r == null ? null : r.validatorId);
+            } else if (from.add(r.validatorId)) {
+                out.add(r);
+            }
+        }
+        return out;
+    }
+
+    private CompletableFuture<Answer> requestSignature(Validator v, String body, byte[] payload) {
         if (v.endpoint() == null || v.endpoint().isBlank()) {
-            return CompletableFuture.completedFuture(Optional.empty());
+            return CompletableFuture.completedFuture(Answer.NONE);
         }
         HttpRequest req;
         try {
@@ -356,31 +444,32 @@ public final class AuthorizationService {
                     .build();
         } catch (Exception e) {
             log.warn("[Auth] Bad validator endpoint '{}': {}", v.endpoint(), e.getMessage());
-            return CompletableFuture.completedFuture(Optional.empty());
+            return CompletableFuture.completedFuture(Answer.NONE);
         }
         return http.sendAsync(req, HttpResponse.BodyHandlers.ofString())
                 .handle((resp, err) -> {
                     if (err != null) {
                         log.info("[Auth] Validator {} unreachable: {}", v.endpoint(), rootMessage(err));
-                        return Optional.<ValidatorSignature>empty();
+                        return Answer.NONE;
                     }
                     try {
                         JSONObject j = new JSONObject(resp.body());
                         if (resp.statusCode() != 200) {
                             log.info("[Auth] Validator {} refused: {}", v.endpoint(), j.optString("error", resp.body()));
-                            return Optional.<ValidatorSignature>empty();
+                            JSONObject rj = j.optJSONObject("refusal");
+                            return rj == null ? Answer.NONE : new Answer(null, Refusal.fromJson(rj));
                         }
                         String id = j.optString("validatorId");
                         String sig = j.optString("signature");
                         // 回應的身分必須是名單上這個 endpoint 對應的 EK，而且簽章要能用鏈上公鑰驗過
                         if (!v.ekFingerprint().equals(id) || !verifySignature(id, payload, sig)) {
                             log.warn("[Auth] Validator {} returned an invalid signature", v.endpoint());
-                            return Optional.<ValidatorSignature>empty();
+                            return Answer.NONE;
                         }
-                        return Optional.of(new ValidatorSignature(id, sig));
+                        return new Answer(new ValidatorSignature(id, sig), null);
                     } catch (Exception e) {
                         log.info("[Auth] Bad response from validator {}: {}", v.endpoint(), e.getMessage());
-                        return Optional.<ValidatorSignature>empty();
+                        return Answer.NONE;
                     }
                 });
     }
@@ -390,8 +479,91 @@ public final class AuthorizationService {
     // =====================================================================
 
     /**
+     * 審核一個授權請求：依序執行各項檢查（{@link #checks}），合併成 PASS／REJECT／REVIEW。
+     * 遇到 REJECT 就停止（後面的檢查可能要查鏈，沒必要再做）。
+     */
+    Decision evaluate(AuthorizationCertificate cert, ValidatorSet set) {
+        List<Decision> ds = new ArrayList<>();
+        for (TaskCheck c : checks) {
+            Decision d;
+            try {
+                d = c.check(cert, set);
+            } catch (RuntimeException e) {
+                d = Decision.reject("internal", "check failed: " + e.getMessage());
+            }
+            ds.add(d);
+            if (d.outcome() == Decision.Outcome.REJECT) {
+                break;
+            }
+        }
+        return Decision.combine(ds);
+    }
+
+    /**
+     * 加上一項檢查（排在現有檢查之後）。之後的能力、安全檢查模組由這裡掛上。
+     */
+    public void addCheck(TaskCheck check) {
+        checks.add(check);
+    }
+
+    /** 現有的檢查（M1 第二版的內容，理由文字不變） */
+    private List<TaskCheck> defaultChecks() {
+        List<TaskCheck> l = new java.util.concurrent.CopyOnWriteArrayList<>();
+        // 名單版本：請求和這台看到的鏈上名單要一致
+        l.add((cert, set) -> cert.validatorSetVersion != set.version()
+                ? Decision.reject("validatorSet", "validator set version mismatch: request v"
+                        + cert.validatorSetVersion + ", current v" + set.version())
+                : Decision.pass("validatorSet"));
+        // 期限
+        l.add((cert, set) -> {
+            long now = System.currentTimeMillis();
+            if (cert.expiresAt <= now) {
+                return Decision.reject("validity", "request already expired");
+            }
+            if (cert.issuedAt > now + CLOCK_SKEW_MS) {
+                return Decision.reject("validity", "issuedAt is in the future");
+            }
+            if (cert.expiresAt - cert.issuedAt > config.getCertTtlSeconds() * 2000L) {
+                return Decision.reject("validity", "validity period too long");
+            }
+            return Decision.pass("validity");
+        });
+        l.add((cert, set) -> cert.taskDigest == null || cert.taskDigest.length() != 64
+                ? Decision.reject("taskDigest", "missing task digest")
+                : Decision.pass("taskDigest"));
+        // 這台允許簽的服務（本機設定，只能比鏈上政策嚴）
+        l.add((cert, set) -> !config.getAllowedServices().isEmpty()
+                        && !config.getAllowedServices().contains(cert.serviceName)
+                ? Decision.reject("service", "service '" + cert.serviceName + "' not allowed by this validator")
+                : Decision.pass("service"));
+        // 提出請求的 Broker 必須是鏈上登記、未撤銷的設備，且請求確實是它用 TPM 簽的
+        l.add((cert, set) -> verifySignature(cert.requesterId, cert.signingPayload(), cert.requesterSignature)
+                ? Decision.pass("requester")
+                : Decision.reject("requester", "requester signature invalid or requester not registered"));
+        // 發起者：TPM 發起憑據＋鏈上角色
+        l.add((cert, set) -> {
+            AuthorizationConfig.Mode ic = config.getInitiatorCheck();
+            if (ic == AuthorizationConfig.Mode.OFF) {
+                return Decision.pass("initiator");
+            }
+            String problem = initiatorProblem(cert.initiator, cert.requestId, cert.serviceName);
+            if (problem == null) {
+                return Decision.pass("initiator", "initiator " + cert.initiator.describe());
+            }
+            if (ic == AuthorizationConfig.Mode.ENFORCE) {
+                return Decision.reject("initiator", "initiator check failed: " + problem);
+            }
+            log.warn(
+                    "[Auth] Initiator check failed for certificate {} (initiatorCheck=log, still signing): {}",
+                    cert.shortId(), problem);
+            return Decision.pass("initiator", "initiator unverified");
+        });
+        return l;
+    }
+
+    /**
      * @return 簽章（Base64）
-     * @throws Rejection 不簽的理由
+     * @throws Rejection 不簽的理由（{@link Rejection#refusal} 是簽過名的拒絕聲明，沒有時為 null）
      */
     String evaluateAndSign(AuthorizationCertificate cert) throws Rejection {
         TPMService tpm = HiBAInitial.tpmService;
@@ -408,60 +580,48 @@ public final class AuthorizationService {
         if (!set.contains(self)) {
             throw new Rejection("this node is not an active validator (set v" + set.version() + ")");
         }
-        if (cert.validatorSetVersion != set.version()) {
-            throw new Rejection("validator set version mismatch: request v" + cert.validatorSetVersion + ", current v"
-                    + set.version());
+        Decision d = evaluate(cert, set);
+        if (d.outcome() == Decision.Outcome.REVIEW) {
+            // 第 2d 階段才有人工核准流程；在那之前需要核准的任務一律不簽
+            d = Decision.reject(d.check(), "needs operator review (not supported yet): " + d.reason());
         }
-        long now = System.currentTimeMillis();
-        if (cert.expiresAt <= now) {
-            throw new Rejection("request already expired");
-        }
-        if (cert.issuedAt > now + CLOCK_SKEW_MS) {
-            throw new Rejection("issuedAt is in the future");
-        }
-        if (cert.expiresAt - cert.issuedAt > config.getCertTtlSeconds() * 2000L) {
-            throw new Rejection("validity period too long");
-        }
-        if (cert.taskDigest == null || cert.taskDigest.length() != 64) {
-            throw new Rejection("missing task digest");
-        }
-        if (!config.getAllowedServices().isEmpty() && !config.getAllowedServices().contains(cert.serviceName)) {
-            throw new Rejection("service '" + cert.serviceName + "' not allowed by this validator");
-        }
-        // 提出請求的 Broker 必須是鏈上登記、未撤銷的設備，且請求確實是它用 TPM 簽的
-        byte[] payload = cert.signingPayload();
-        if (!verifySignature(cert.requesterId, payload, cert.requesterSignature)) {
-            throw new Rejection("requester signature invalid or requester not registered");
-        }
-        String initiatorNote = "";
-        AuthorizationConfig.Mode ic = config.getInitiatorCheck();
-        if (ic != AuthorizationConfig.Mode.OFF) {
-            String problem = initiatorProblem(cert.initiator, cert.requestId, cert.serviceName);
-            if (problem == null) {
-                initiatorNote = ", initiator " + cert.initiator.describe();
-            } else if (ic == AuthorizationConfig.Mode.ENFORCE) {
-                throw new Rejection("initiator check failed: " + problem);
-            } else {
-                log.warn(
-                        "[Auth] Initiator check failed for certificate {} (initiatorCheck=log, still signing): {}",
-                        cert.shortId(), problem);
-                initiatorNote = ", initiator unverified";
-            }
+        if (d.outcome() == Decision.Outcome.REJECT) {
+            throw refuse(cert, self, tpm, d);
         }
         purge(signedNonces);
         if (signedNonces.putIfAbsent(cert.nonce, cert.expiresAt + CLOCK_SKEW_MS) != null) {
-            throw new Rejection("nonce already signed (replay)");
+            throw new Rejection("nonce already signed (replay)"); // 重放：不再簽任何東西
         }
         try {
-            String sig = Base64.getEncoder().encodeToString(tpm.sign(payload));
+            String sig = Base64.getEncoder().encodeToString(tpm.sign(cert.signingPayload()));
             log.info(
                     "[Auth] Signed certificate {} from {} for {} ({}){}",
-                    cert.shortId(), cert.requesterNode, cert.targetNode, cert.serviceName, initiatorNote);
+                    cert.shortId(), cert.requesterNode, cert.targetNode, cert.serviceName,
+                    d.reason().isEmpty() ? "" : ", " + d.reason());
             return sig;
         } catch (Exception e) {
             signedNonces.remove(cert.nonce);
             throw new Rejection("TPM signing failed: " + e.getMessage());
         }
+    }
+
+    /**
+     * 不簽：附上 TPM 簽名的拒絕聲明。提出者的簽章不正確（或就是 "requester" 檢查不過）時不簽聲明，
+     * 免得任何人都能讓這台的 TPM 簽東西。
+     */
+    private Rejection refuse(AuthorizationCertificate cert, String self, TPMService tpm, Decision d) {
+        Refusal refusal = null;
+        boolean authenticRequest = !"requester".equals(d.check())
+                && verifySignature(cert.requesterId, cert.signingPayload(), cert.requesterSignature);
+        if (authenticRequest) {
+            try {
+                refusal = Refusal.create(
+                        cert, self, String.valueOf(HiBAInitial.nodeName), d, System.currentTimeMillis(), tpm::sign);
+            } catch (Exception e) {
+                log.warn("[Auth] Cannot sign refusal statement: {}", e.getMessage());
+            }
+        }
+        return new Rejection(d.reason(), d.check(), refusal);
     }
 
     String selfIdOrEmpty() {
@@ -473,8 +633,18 @@ public final class AuthorizationService {
     }
 
     static final class Rejection extends Exception {
+        final String check;
+        /** 簽過名的拒絕聲明；沒有時為 null */
+        final transient Refusal refusal;
+
         Rejection(String reason) {
+            this(reason, "", null);
+        }
+
+        Rejection(String reason, String check, Refusal refusal) {
             super(reason);
+            this.check = check;
+            this.refusal = refusal;
         }
     }
 

@@ -22,11 +22,17 @@ import org.json.JSONObject;
  * <li>{@link #requestCancel}：取消目前的請求（broker 不再等，未回覆的節點記為取消）或佇列中的請求（輪到時直接略過）。
  *     已經在執行節點上跑的程式不會被中斷，它之後回來的結果會被丟掉。</li>
  * <li>{@code GET /api/tasks}、{@code GET /api/task/<id>} 讀這裡的資料（{@link #toJson}、{@link #find}）。</li>
+ * <li>授權（任務安全閘門）：收集簽章時是 {@code AUTHORIZING}；每台執行節點的簽章數與 TPM 簽名的拒絕聲明記在
+ *     {@code authorization}（{@link #authorization}）。所有執行節點都因授權不足拒絕執行時，請求結束為 {@code REFUSED}
+ *     （和執行失敗分開）。</li>
  * </ul>
  */
 public final class TaskTracker {
 
-    public enum State { DISTRIBUTING, WAITING, MERGING, DONE, FAILED, TIMEOUT, CANCELLED }
+    public enum State { DISTRIBUTING, AUTHORIZING, WAITING, MERGING, DONE, FAILED, REFUSED, TIMEOUT, CANCELLED }
+
+    /** 執行節點因授權不足拒絕執行（nodes 裡的值） */
+    public static final String NODE_REFUSED = "refused";
 
     static final int RECENT_MAX = 30;
     static final int CANCEL_MAX = 100;
@@ -49,7 +55,9 @@ public final class TaskTracker {
         volatile long endedAt;
         volatile String note;
         volatile String initiator;
-        final Map<String, String> nodes = new ConcurrentHashMap<>(); // nodeName → waiting/done/failed/timeout/cancelled
+        final Map<String, String> nodes = new ConcurrentHashMap<>(); // nodeName → waiting/done/failed/refused/timeout/cancelled
+        final Map<String, JSONObject> authorization = new ConcurrentHashMap<>(); // nodeName → 簽章收集結果
+        volatile String refusalReason; // 第一個執行節點回報的拒絕理由
 
         Entry(String requestId, String requestName, String serviceName, long timeoutMs, State state, long now) {
             this.requestId = requestId;
@@ -82,6 +90,9 @@ public final class TaskTracker {
             }
             if (!nodes.isEmpty()) {
                 o.put("nodes", new JSONObject(new LinkedHashMap<>(nodes)));
+            }
+            if (!authorization.isEmpty()) {
+                o.put("authorization", new JSONObject(new LinkedHashMap<>(authorization)));
             }
             if (cancelRequested) {
                 o.put("cancelRequested", true);
@@ -144,6 +155,25 @@ public final class TaskTracker {
         }
     }
 
+    /** broker 為送往 nodeName 的任務收集簽章的結果（AuthorizationService.AttachResult#toJson） */
+    public void authorization(String requestId, String nodeName, JSONObject result) {
+        Entry e = current;
+        if (e != null && e.requestId.equals(requestId) && nodeName != null && result != null) {
+            e.authorization.put(nodeName, result);
+        }
+    }
+
+    /** 執行節點回報：授權不足，沒有執行（在 {@link #acceptResult} 收下結果之後呼叫） */
+    public void refused(String requestId, String nodeName, String reason) {
+        Entry e = current;
+        if (e != null && e.requestId.equals(requestId) && nodeName != null) {
+            e.nodes.put(nodeName, NODE_REFUSED);
+            if (e.refusalReason == null && reason != null) {
+                e.refusalReason = reason;
+            }
+        }
+    }
+
     /** 逾時、取消等：記錄這個節點的結果是 broker 代填的 */
     public void nodeOutcome(String requestId, String nodeName, String outcome) {
         Entry e = current;
@@ -191,6 +221,13 @@ public final class TaskTracker {
     }
 
     private void finishEntry(Entry e, State state, String note) {
+        // 正常結束、但每台執行節點都因授權不足沒有執行 → REFUSED（不是執行失敗）
+        if (state == State.DONE && !e.nodes.isEmpty() && e.nodes.values().stream().allMatch(NODE_REFUSED::equals)) {
+            state = State.REFUSED;
+            if (note == null) {
+                note = "Refused by authorization" + (e.refusalReason == null ? "" : ": " + e.refusalReason);
+            }
+        }
         e.state = state;
         e.endedAt = now();
         e.roundDeadline = 0;

@@ -117,7 +117,7 @@ Worker（設備）
 
 | 階段 | 內容 | 上線方式 |
 |---|---|---|
-| 2a | 決策介面；現有檢查搬進來；拒絕聲明；`REFUSED`、`AUTHORIZING`；requestId 放進發起憑據 | 行為不變，只多出理由與狀態 |
+| 2a | 決策介面（`Decision`、`TaskCheck`，`addCheck` 掛新模組）；現有檢查搬進來；TPM 簽名的拒絕聲明（`Refusal`，HTTP 403 與轉送回覆都帶）；`REFUSED`、`AUTHORIZING`；`/api/tasks` 的 `authorization` 欄位（requestId 已在發起憑據裡） | 行為不變，只多出理由與狀態（**已實作，2026-12-15**） |
 | 2b | ServicePolicy 合約＋治理提案（/gov 新選項）；登記現有 7 個服務的等級；憑證 V2 | log：只記錄「這個任務是幾級、依新規則會不會通過」 |
 | 2c | Worker 本地安全政策 | log → enforce |
 | 2d | 依等級的門檻（L2、L3 用 4/5）；REVIEW 與 `AWAITING_APPROVAL`；本機核准頁 | log → enforce |

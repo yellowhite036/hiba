@@ -200,6 +200,12 @@ public class ServerChannelHandlers {
                             .log("Dropped late task result (request already timed out, cancelled or finished)");
                     return;
                 }
+                if (Boolean.TRUE.equals(result.get("authorizationRejected"))) {
+                    Object why = result.get("errorMessage");
+                    TaskTracker.get().refused(
+                            String.valueOf(resultRequestId != null ? resultRequestId : TaskTracker.get().currentRequestId()),
+                            clientName, why == null ? null : why.toString());
+                }
                 taskResultList.put(clientName, result);
                 log.atInfo().addKeyValue("clientName", clientName).log("Client task completed");
                 log.atDebug()

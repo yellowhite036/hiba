@@ -64,7 +64,7 @@ public final class SignRelay {
         return t;
     });
 
-    public record Collected(List<ValidatorSignature> signatures, List<String> notes) {}
+    public record Collected(List<ValidatorSignature> signatures, List<String> notes, List<Refusal> refusals) {}
 
     private SignRelay() {}
 
@@ -96,19 +96,20 @@ public final class SignRelay {
         long start = System.currentTimeMillis();
         List<ValidatorSignature> sigs = new ArrayList<>();
         List<String> notes = new ArrayList<>();
+        List<Refusal> refusals = new ArrayList<>();
         String self = String.valueOf(HiBAInitial.nodeName);
 
         purgeSeen(start);
         if (seen.putIfAbsent(correlationId, start + 120_000) != null) {
-            return new Collected(sigs, notes); // 已經處理過（例如經由另一條路徑又收到）
+            return new Collected(sigs, notes, refusals); // 已經處理過（例如經由另一條路徑又收到）
         }
 
-        signSelf(requestJson, self, sigs, notes);
+        signSelf(requestJson, self, sigs, notes, refusals);
 
         long childBudget = budgetMs - HOP_MARGIN_MS;
         SdnNetwork net = network;
         if (net == null || childBudget < MIN_FORWARD_MS) {
-            return new Collected(sigs, notes);
+            return new Collected(sigs, notes, refusals);
         }
 
         Map<Channel, CompletableFuture<AuthSignResponse>> waits = new LinkedHashMap<>();
@@ -120,7 +121,7 @@ public final class SignRelay {
             }
         }
         if (waits.isEmpty()) {
-            return new Collected(sigs, notes);
+            return new Collected(sigs, notes, refusals);
         }
 
         pending.put(correlationId, new ConcurrentHashMap<>(waits));
@@ -158,11 +159,20 @@ public final class SignRelay {
                 }
             }
             notes.addAll(resp.getNotes());
+            for (String r : resp.getRefusals()) {
+                try {
+                    refusals.add(Refusal.fromJson(new JSONObject(r))); // 簽章由發起者驗證
+                } catch (Exception ex) {
+                    log.debug("[Auth] Ignored malformed relayed refusal: {}", ex.getMessage());
+                }
+            }
         }
-        return new Collected(sigs, notes);
+        return new Collected(sigs, notes, refusals);
     }
 
-    private static void signSelf(String requestJson, String self, List<ValidatorSignature> sigs, List<String> notes) {
+    private static void signSelf(
+            String requestJson, String self, List<ValidatorSignature> sigs, List<String> notes,
+            List<Refusal> refusals) {
         AuthorizationService auth = AuthorizationService.get();
         if (!auth.isEnabled()) {
             return;
@@ -175,6 +185,9 @@ public final class SignRelay {
             if (!r.getMessage().startsWith("this node is not an active validator")) {
                 notes.add(self + ": " + r.getMessage());
                 log.info("[Auth] Refused to sign (relay): {}", r.getMessage());
+            }
+            if (r.refusal != null) {
+                refusals.add(r.refusal);
             }
         } catch (Exception e) {
             notes.add(self + ": bad request (" + e.getMessage() + ")");
@@ -217,14 +230,18 @@ public final class SignRelay {
                     c = INSTANCE.gather(msg.getCorrelationId(), msg.getRequestJson(), msg.getBudgetMs(), from);
                 } catch (Exception e) {
                     log.warn("[Auth] Relay {} failed: {}", shortId(msg.getCorrelationId()), e.getMessage());
-                    c = new Collected(List.of(), List.of(HiBAInitial.nodeName + ": relay error"));
+                    c = new Collected(List.of(), List.of(HiBAInitial.nodeName + ": relay error"), List.of());
                 }
                 List<String[]> out = new ArrayList<>();
                 for (ValidatorSignature s : c.signatures()) {
                     out.add(new String[] {s.validatorId(), s.signature()});
                 }
+                List<String> rs = new ArrayList<>();
+                for (Refusal r : c.refusals()) {
+                    rs.add(r.toJson().toString());
+                }
                 if (from.isActive()) {
-                    from.writeAndFlush(new AuthSignResponse(msg.getCorrelationId(), out, c.notes()));
+                    from.writeAndFlush(new AuthSignResponse(msg.getCorrelationId(), out, c.notes(), rs));
                 }
             });
         }

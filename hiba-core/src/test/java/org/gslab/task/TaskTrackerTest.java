@@ -129,4 +129,44 @@ class TaskTrackerTest {
         assertThat(f.get("error")).isEqualTo("Timed out");
         assertThat(f.get("nodeName")).isEqualTo("n1");
     }
+
+    @Test
+    @DisplayName("所有執行節點都因授權不足拒絕 → REFUSED（附第一個理由）；只有部分拒絕 → 仍是 DONE")
+    void refusedWhenEveryNodeRefuses() {
+        t.begin("r1", "getFile", "getFile", 300_000);
+        t.state("r1", TaskTracker.State.AUTHORIZING);
+        assertThat(t.find("r1").getString("state")).isEqualTo("authorizing");
+        t.authorization("r1", "n1", new JSONObject().put("signatures", 1).put("majority", false));
+        t.state("r1", TaskTracker.State.DISTRIBUTING);
+        t.assigned("r1", "n1");
+        t.assigned("r1", "n2");
+        assertThat(t.acceptResult("n1", "r1", false)).isTrue();
+        t.refused("r1", "n1", "Unauthorized: only 1 valid validator signatures, need 3");
+        assertThat(t.acceptResult("n2", "r1", false)).isTrue();
+        t.refused("r1", "n2", "Unauthorized: other");
+        t.finish("r1", TaskTracker.State.DONE, null);
+
+        JSONObject r = t.find("r1");
+        assertThat(r.getString("state")).isEqualTo("refused");
+        assertThat(r.getString("note")).isEqualTo(
+                "Refused by authorization: Unauthorized: only 1 valid validator signatures, need 3");
+        assertThat(r.getJSONObject("nodes").getString("n1")).isEqualTo("refused");
+        assertThat(r.getJSONObject("authorization").getJSONObject("n1").getInt("signatures")).isEqualTo(1);
+
+        t.begin("r2", "getFile", "getFile", 300_000);
+        t.assigned("r2", "n1");
+        t.assigned("r2", "n2");
+        t.acceptResult("n1", "r2", false);
+        t.refused("r2", "n1", "Unauthorized: x");
+        t.acceptResult("n2", "r2", true);
+        t.finish("r2", TaskTracker.State.DONE, null);
+        assertThat(t.find("r2").getString("state")).isEqualTo("done");
+
+        t.begin("r3", "getFile", "getFile", 300_000);
+        t.assigned("r3", "n1");
+        t.acceptResult("n1", "r3", false);
+        t.refused("r3", "n1", "x");
+        t.finish("r3", TaskTracker.State.TIMEOUT, "Some nodes did not reply in time");
+        assertThat(t.find("r3").getString("state")).as("逾時、取消不改成 REFUSED").isEqualTo("timeout");
+    }
 }

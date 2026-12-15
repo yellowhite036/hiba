@@ -18,11 +18,22 @@ public class AuthSignResponse extends Message {
     private final ArrayList<String[]> signatures;
     /** 拒簽或連不到的說明（除錯用），例如 "NewNode-12: service 'x' not allowed" */
     private final ArrayList<String> notes;
+    /**
+     * 拒絕聲明（Refusal JSON，Validator 用 TPM 簽名，發起者驗證）。後來才加的欄位：
+     * 舊版節點送來的回覆沒有這個欄位（反序列化後為 null），舊版節點收到時會忽略它。
+     */
+    private final ArrayList<String> refusals;
 
     public AuthSignResponse(String correlationId, List<String[]> signatures, List<String> notes) {
+        this(correlationId, signatures, notes, List.of());
+    }
+
+    public AuthSignResponse(
+            String correlationId, List<String[]> signatures, List<String> notes, List<String> refusals) {
         this.correlationId = correlationId;
         this.signatures = new ArrayList<>(signatures);
         this.notes = new ArrayList<>(notes);
+        this.refusals = new ArrayList<>(refusals);
     }
 
     public String getCorrelationId() {
@@ -35,5 +46,9 @@ public class AuthSignResponse extends Message {
 
     public List<String> getNotes() {
         return notes;
+    }
+
+    public List<String> getRefusals() {
+        return refusals == null ? List.of() : refusals;
     }
 }
