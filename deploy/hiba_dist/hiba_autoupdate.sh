@@ -20,7 +20,9 @@
 # 發版簽章：jar 要有離線管理員私鑰的簽章（Pi 的 /dist/hiba-core-0.0.1.jar.sig），
 # 用「目前安裝的」jar 裡的 JarSignature 驗證：簽署者要是程式裡列的發版金鑰、內容和簽章相符、
 # 簽章時間要比目前安裝版新（防止換回舊版）。env.json 的 Update.signature 設定：
-#   enforce＝驗證不過就不更新；log（預設）＝只記錄，照樣更新；off＝不驗證。
+#   enforce（預設）＝驗證不過就不更新；log＝只記錄，照樣更新；off＝不驗證。
+#   設定值看不懂時也當成 enforce。目前安裝的 jar 還沒有驗證程式時（新節點第一次安裝）照樣更新。
+#   Pi 回復上一版（deploy_acct.sh --rollback）會重新簽章，簽章時間是新的，enforce 也會換回去。
 # 驗證通過的簽章檔放在 jar 旁邊（<HiBA>/hiba-core-0.0.1.jar.sig），下次比對、也提供給別台。
 #
 # HiBA 原本沒在執行（例如手動停掉）時只換 jar，不會啟動它。
@@ -149,12 +151,12 @@ start_and_check() {
     return 0
 }
 
-# 發版簽章模式：off | log | enforce（env.json 的 Update.signature，預設 log）
+# 發版簽章模式：off | log | enforce（env.json 的 Update.signature，預設 enforce；看不懂的值也當 enforce）
 sig_mode() {
     local m
-    m="$(python3 -c "import json,sys; print(str(json.load(open(sys.argv[1])).get('Update', {}).get('signature', 'log')).lower())" \
+    m="$(python3 -c "import json,sys; print(str(json.load(open(sys.argv[1])).get('Update', {}).get('signature', 'enforce')).lower())" \
         "$DIR/env.json" 2>/dev/null)"
-    case "$m" in off|log|enforce) echo "$m" ;; *) echo log ;; esac
+    case "$m" in off|log) echo "$m" ;; *) echo enforce ;; esac
 }
 
 SELF="/usr/local/sbin/hiba-autoupdate"

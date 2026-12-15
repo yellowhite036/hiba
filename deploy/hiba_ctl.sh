@@ -302,7 +302,12 @@ EOF
     on pi -t -- 'bash -lc "cd ~/build/hiba-dev && bash hiba/deploy/deploy_acct.sh"' || die "pi 上部署失敗（看上面的輸出）"
 
     hdr "5. 等節點自動更新"
-    cmd_wait 600
+    cmd_wait 600 && return 0
+    # 沒換版的常見原因：發版簽章驗證不通過（enforce 會拒絕）、新版啟動失敗被換回舊版
+    _autoupdate_tail() { on "$1" -- 'tail -n 3 ~/HiBA/logs/autoupdate.log 2>/dev/null'; }
+    hdr "各節點 autoupdate.log 最後 3 行"
+    for_nodes all _autoupdate_tail
+    return 1
 }
 
 cmd_admin() {
