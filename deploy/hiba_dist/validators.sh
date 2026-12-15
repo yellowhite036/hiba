@@ -1,6 +1,7 @@
 #!/bin/bash
 # 管理 ValidatorRegistry（授權簽章資格，M1）。在 Pi 上執行。
 # 平等制：TPMDeviceRegistry 裡 active 的設備自動就是 Validator，不用另外加入；這裡只做例外設定。
+# 2026-12-15 起 ValidatorRegistry 由治理合約管理：list 照常，其他指令只印出對應的投票指令（hiba_ctl gov）。
 #
 #   sudo bash /home/user/hiba_dist/validators.sh list                        全部設備與有效狀態、各網域門檻
 #   sudo bash /home/user/hiba_dist/validators.sh add <EK> <網域ID> <IP:埠>     一次設定網域與位址（選用）
@@ -114,6 +115,22 @@ list() {
 if [ "$CMD" = list ]; then
     list
     exit 0
+fi
+
+# ValidatorRegistry 已交給治理合約（owner 是合約）：改設定要投票，這裡只印出對應的提案指令
+OWNER="$(call "owner()(address)")"
+if [ "$("$CAST" code "$OWNER" --rpc-url "$RPC" 2>/dev/null)" != 0x ]; then
+    echo "  ValidatorRegistry 由治理合約 $OWNER 管理，改設定要 3/5 Validator 投票。"
+    echo "  在 Windows 的 hiba 目錄用任一台節點提案（例如 173），再由其他節點 approve、execute："
+    case "$CMD" in
+        suspend|resume) echo "    bash deploy/hiba_ctl.sh gov 173 $CMD ${1:-<EK|節點>} \"<說明>\"" ;;
+        domain) echo "    bash deploy/hiba_ctl.sh gov 173 domain ${1:-<EK|節點>} ${2:-<網域>} \"<說明>\"" ;;
+        default-domain|rep-above) echo "    bash deploy/hiba_ctl.sh gov 173 $CMD ${1:-<值>} \"<說明>\"" ;;
+        rep) echo "    bash deploy/hiba_ctl.sh gov 173 rep ${1:-<EK|節點>} ${2:-on|off} \"<說明>\"" ;;
+        *) echo "    bash deploy/hiba_ctl.sh gov 173 raw $VR \$(cast calldata \"<函式簽名>\" <參數>) \"<說明>\"" ;;
+    esac
+    echo "  緊急時（Validator 過半數離線）：Pi 上 sudo bash recovery_propose.sh propose …（7 天延遲，可被否決）"
+    exit 1
 fi
 
 [ -r "$ADMIN_KEY_FILE" ] || fail "讀不到管理員私鑰 $ADMIN_KEY_FILE（用 ADMIN_KEY_FILE=路徑 指定）"
