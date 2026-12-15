@@ -31,6 +31,16 @@
 #   gov <節點> grant|revoke <EK|節點|all> <服務|*> [說明]
 #                                 提案：讓某台設備可以（不再可以）發起某個服務；提案者自動算一票贊成。
 #                                 all＝所有鏈上登記、未撤銷的 TPM 設備（之後註冊的新設備也自動適用）
+#   gov <節點> suspend|resume <EK|節點> [說明]        提案暫停／恢復某台的 Validator 資格
+#   gov <節點> domain <EK|節點> <網域> [說明]          提案把某台 Validator 移到另一個網域
+#   gov <節點> default-domain <網域> [說明]            提案改預設網域
+#   gov <節點> rep <EK|節點> on|off [說明]             提案標記／取消代表
+#   gov <節點> rep-above <N> [說明]                    提案設定代表制門檻（0＝永遠平等制）
+#   gov <節點> rebind <EK|節點> <新錢包> [說明]        提案改綁某台的投票錢包（DeviceWallets）
+#   gov <節點> unbind <EK|節點> [說明]                 提案解除某台的投票錢包
+#   gov <節點> raw <合約位址> <0x呼叫資料> [說明]       任意呼叫（例如把 InitiatorRegistry 交給新治理合約）
+#                                 Validator 名單的提案要等 ValidatorRegistry 交給治理合約之後才能執行；
+#                                 提案前節點會先模擬，執行時會失敗的提案直接回報原因、不送出
 #
 # 例：
 #   bash deploy/hiba_ctl.sh run all 'uptime'
@@ -44,6 +54,7 @@
 #   bash deploy/hiba_ctl.sh gov 173 grant 205 getFile
 #   bash deploy/hiba_ctl.sh gov 173 grant all getFile
 #   bash deploy/hiba_ctl.sh gov 141,11 approve 0
+#   bash deploy/hiba_ctl.sh gov 173 suspend 12 "12 硬碟故障，暫停"
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -388,6 +399,8 @@ def prop(p):
 if "proposals" in d:
     print("錢包 %s，%s" % (d["wallet"], "可以投票（EK " + d["voterEk"][:8] + "…）" if d.get("canVote") else "不能投票（錢包沒綁定，或不是有效的 Validator）"))
     print("提案期限 %d 天，復原延遲 %d 天，提案共 %d 個" % (d["proposalLifetimeSec"] // 86400, d["recoveryDelaySec"] // 86400, d["proposalCount"]))
+    if d.get("validatorRegistry") or d.get("deviceWallets"):
+        print("治理合約 %s，Validator 名單 %s，投票錢包 %s" % (d["governance"][:10], (d.get("validatorRegistry") or "?")[:10], (d.get("deviceWallets") or "?")[:10]))
     for p in d["proposals"]:
         prop(p)
     if "initiators" in d:
@@ -400,6 +413,24 @@ elif "tx" in d:
 else:
     prop(d)
 '
+}
+
+gov_body() {  # gov_body key value ...（representative 轉成 true/false、n 轉成整數）→ JSON
+    "$(pybin)" -c '
+import json, sys
+a = sys.argv[1:]
+d = {}
+for k, v in zip(a[0::2], a[1::2]):
+    if k == "representative":
+        if v not in ("on", "off", "true", "false"):
+            sys.exit("rep 要用 on 或 off")
+        v = v in ("on", "true")
+    elif k == "n":
+        if not v.isdigit():
+            sys.exit("N 要是非負整數")
+        v = int(v)
+    d[k] = v
+print(json.dumps(d))' "$@"
 }
 
 gov_ek() {  # EK 或節點名稱（173、NewNode-173）→ EK（從 pi 的 /api/nodes 查）
@@ -416,7 +447,7 @@ sys.exit(1)' "$a" || die "找不到節點「$a」的 EK（pi 的 /api/nodes）"
 }
 
 cmd_gov() {
-    [ $# -ge 1 ] || die "用法：gov <節點|all> [list | approve|reject|execute <編號> | grant|revoke <EK|節點> <服務|*> [說明]]"
+    [ $# -ge 1 ] || die "用法：gov <節點|all> [list | approve|reject|execute <編號> | grant|revoke|suspend|resume|domain|default-domain|rep|rep-above|rebind|unbind|raw …]（見檔頭說明）"
     local nodes="$1" op="${2:-list}" path method=GET body=""
     case "$op" in
         list) path=/api/gov ;;
@@ -431,9 +462,42 @@ cmd_gov() {
             body="$("$(pybin)" -c 'import json,sys; print(json.dumps({"action":sys.argv[1],"ek":sys.argv[2],"service":sys.argv[3],"description":sys.argv[4]}))' \
                 "$action" "$ek" "$4" "${5:-}")"
             path=/api/gov/propose; method=POST ;;
+        suspend|resume|unbind)
+            [ $# -ge 3 ] || die "用法：gov <節點> $op <EK|節點> [說明]"
+            local ek; ek="$(gov_ek "$3")" || exit 1
+            [ "$ek" != '*' ] || die "$op 要指定一台設備"
+            local action
+            case "$op" in suspend) action=suspendValidator ;; resume) action=resumeValidator ;; *) action=unbindWallet ;; esac
+            body="$(gov_body action "$action" ek "$ek" description "${4:-}")" || exit 1
+            path=/api/gov/propose; method=POST ;;
+        domain|rep|rebind)
+            [ $# -ge 4 ] || die "用法：gov <節點> $op <EK|節點> <$( [ "$op" = domain ] && echo 網域 || { [ "$op" = rep ] && echo on/off || echo 新錢包; })> [說明]"
+            local ek; ek="$(gov_ek "$3")" || exit 1
+            [ "$ek" != '*' ] || die "$op 要指定一台設備"
+            case "$op" in
+                domain) body="$(gov_body action setValidatorDomain ek "$ek" domain "$4" description "${5:-}")" ;;
+                rep) body="$(gov_body action setRepresentative ek "$ek" representative "$4" description "${5:-}")" ;;
+                rebind) body="$(gov_body action rebindWallet ek "$ek" wallet "$4" description "${5:-}")" ;;
+            esac || exit 1
+            path=/api/gov/propose; method=POST ;;
+        default-domain)
+            [ $# -ge 3 ] || die "用法：gov <節點> default-domain <網域> [說明]"
+            body="$(gov_body action setDefaultDomain domain "$3" description "${4:-}")" || exit 1
+            path=/api/gov/propose; method=POST ;;
+        rep-above)
+            [ $# -ge 3 ] || die "用法：gov <節點> rep-above <N> [說明]"
+            body="$(gov_body action setRepresentativeAbove n "$3" description "${4:-}")" || exit 1
+            path=/api/gov/propose; method=POST ;;
+        raw)
+            [ $# -ge 4 ] || die "用法：gov <節點> raw <合約位址> <0x呼叫資料> [說明]"
+            body="$(gov_body target "$3" data "$4" description "${5:-}")" || exit 1
+            path=/api/gov/propose; method=POST ;;
         [0-9]*) path="/api/gov/$op" ;;
         *) die "不認得的操作：$op" ;;
     esac
+    if [ "$path" = /api/gov/propose ]; then
+        [ "$nodes" != all ] && [[ "$nodes" != *,* ]] || die "提案一次只從一台送出"
+    fi
     _gov() {
         printf '%s' "$body" | on "$1" -- \
             "curl -s -m 120 -X $method http://localhost:8092$path -H 'Content-Type: application/json' --data-binary @-" | gov_fmt

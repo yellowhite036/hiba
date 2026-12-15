@@ -15,7 +15,7 @@ interface IValidatorSet {
         );
 }
 
-/// FileMetadata：設備錢包 → EK（由 TPMDeviceRegistry 管理員綁定）
+/// 設備錢包 → EK：DeviceWallets（第一次綁定由管理員、改綁要投票）；第一版部署用 FileMetadata
 interface IDeviceWallets {
     function getDeviceOfWallet(address wallet) external view returns (string memory);
 }
@@ -24,7 +24,7 @@ interface IDeviceWallets {
  * @title HiBAGovernance
  * @notice k-of-n 治理：有效的 Validator 每個 EK 一票，過半數核准才執行「對某個合約呼叫某個函式」。
  *
- * - 投票者：ValidatorRegistry 目前有效的 Validator；用自己的設備錢包（FileMetadata 綁定到 EK）送交易。
+ * - 投票者：ValidatorRegistry 目前有效的 Validator；用自己的設備錢包（DeviceWallets 綁定到 EK）送交易。
  * - 一般提案：提案者自動算一票核准；核准達 floor(n/2)+1 後任何人都可以 execute。
  *   提案時記下 Validator 名單（雜湊），名單變了提案就失效（不能邊投票邊改名單）；過期（proposalLifetime）作廢；
  *   反對票多到不可能通過時直接否決。

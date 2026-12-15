@@ -4,6 +4,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import org.web3j.abi.datatypes.Address;
+import org.web3j.abi.datatypes.Bool;
+import org.web3j.abi.datatypes.Utf8String;
+import org.web3j.abi.datatypes.generated.Uint256;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -46,6 +50,38 @@ class GovernanceClientTest {
     }
 
     @Test
+    @DisplayName("交易資料：Validator 名單、投票錢包、換治理合約的呼叫都能還原成描述")
+    void validatorAndWalletCalls() {
+        String w = "0x00000000000000000000000000000000000000c3";
+        assertThat(GovernanceClient.describeCall(GovernanceClient.encode("suspendValidator", new Utf8String(EK))))
+                .isEqualTo("suspend Validator " + EK);
+        assertThat(GovernanceClient.describeCall(GovernanceClient.encode("resumeValidator", new Utf8String(EK))))
+                .isEqualTo("resume Validator " + EK);
+        assertThat(GovernanceClient.describeCall(
+                GovernanceClient.encode("setDomain", new Utf8String(EK), new Utf8String("site-b"))))
+                .isEqualTo("move Validator " + EK + " to domain site-b");
+        assertThat(GovernanceClient.describeCall(GovernanceClient.encode("setDefaultDomain", new Utf8String("default"))))
+                .isEqualTo("set default domain default");
+        assertThat(GovernanceClient.describeCall(
+                GovernanceClient.encode("setRepresentative", new Utf8String(EK), new Bool(false))))
+                .isEqualTo("unmark Validator " + EK + " as representative");
+        assertThat(GovernanceClient.describeCall(GovernanceClient.encode("setRepresentativeAbove", new Uint256(9))))
+                .isEqualTo("use representatives when a domain has more than 9 Validators");
+        assertThat(GovernanceClient.describeCall(
+                GovernanceClient.encode("rebind", new Utf8String(EK), new Address(w))))
+                .isEqualTo("rebind voting wallet of " + EK + " to " + w);
+        assertThat(GovernanceClient.describeCall(GovernanceClient.encode("unbind", new Utf8String(EK))))
+                .isEqualTo("unbind voting wallet of " + EK);
+        assertThat(GovernanceClient.describeCall(GovernanceClient.encode("setGovernance", new Address(GOV))))
+                .isEqualTo("hand over to governance contract " + GOV);
+        // 選擇子要和合約一致（cast sig）
+        assertThat(GovernanceClient.encode("suspendValidator", new Utf8String(EK)))
+                .startsWith(GovernanceClient.selector(GovernanceClient.SUSPEND_SIG));
+        // 截斷的資料不認得
+        assertThat(GovernanceClient.describeCall(GovernanceClient.selector(GovernanceClient.REBIND_SIG) + "00")).isNull();
+    }
+
+    @Test
     @DisplayName("合約錯誤訊息：Error(string) 解碼")
     void revertReason() {
         // Error("already voted")
@@ -76,6 +112,20 @@ class GovernanceClientTest {
         assertThat(bad.status()).isEqualTo(409);
         assertThat(bad.body().getString("error")).contains("ek");
         assertThat(gov.api("POST", "/api/gov/propose", "{\"action\":\"selfDestruct\"}", true).status()).isEqualTo(409);
+
+        // 新提案種類：參數錯誤在連鏈之前就擋下
+        assertThat(gov.api("POST", "/api/gov/propose", "{\"action\":\"suspendValidator\",\"ek\":\"pi\"}", true)
+                .body().getString("error")).contains("ek");
+        assertThat(gov.api("POST", "/api/gov/propose", "{\"action\":\"setValidatorDomain\",\"ek\":\"" + EK
+                + "\",\"domain\":\"a b\"}", true).body().getString("error")).contains("domain");
+        assertThat(gov.api("POST", "/api/gov/propose", "{\"action\":\"rebindWallet\",\"ek\":\"" + EK
+                + "\",\"wallet\":\"0x12\"}", true).body().getString("error")).contains("wallet");
+        assertThat(gov.api("POST", "/api/gov/propose", "{\"action\":\"setRepresentative\",\"ek\":\"" + EK
+                + "\"}", true).body().getString("error")).contains("representative");
+        assertThat(gov.api("POST", "/api/gov/propose", "{\"action\":\"setRepresentativeAbove\"}", true)
+                .body().getString("error")).contains("n (");
+        assertThat(gov.api("POST", "/api/gov/propose", "{\"action\":\"selfDestruct\"}", true)
+                .body().getString("error")).contains("suspendValidator");
 
         GovernanceClient noRoles = new GovernanceClient(null, new GovernanceConfig(GOV, ""));
         assertThat(noRoles.api("POST", "/api/gov/propose", "{\"action\":\"grantInitiator\",\"ek\":\"" + EK

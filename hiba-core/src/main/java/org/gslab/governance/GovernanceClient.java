@@ -40,7 +40,9 @@ import org.web3j.utils.Numeric;
 /**
  * 節點這邊的治理合約（HiBAGovernance）操作：讀提案、用這台的設備錢包提案／投票／執行。
  * <p>
- * 投票權在合約裡判斷：錢包要在 FileMetadata 綁定到這台的 EK，且這台是有效的 Validator。
+ * 投票權在合約裡判斷：錢包要在 DeviceWallets（第一版：FileMetadata）綁定到這台的 EK，且這台是有效的 Validator。
+ * 可以提案的對象：InitiatorRegistry（發起者角色）、ValidatorRegistry（暫停／恢復／網域／代表；要先交給治理合約）、
+ * DeviceWallets（改綁／解除投票錢包），或任意 {target, data}。
  * 這裡只是幫忙組交易；送出前先模擬（eth_call），失敗時回傳合約的錯誤原因，不會送出注定失敗的交易。
  * </p>
  */
@@ -51,7 +53,18 @@ public class GovernanceClient {
     static final String[] STATUS_NAMES = {"pending", "executed", "rejected", "expired", "stale"};
     static final String GRANT_SIG = "grant(string,string)";
     static final String REVOKE_SIG = "revoke(string,string)";
+    static final String SUSPEND_SIG = "suspendValidator(string)";
+    static final String RESUME_SIG = "resumeValidator(string)";
+    static final String SET_DOMAIN_SIG = "setDomain(string,string)";
+    static final String DEFAULT_DOMAIN_SIG = "setDefaultDomain(string)";
+    static final String SET_REP_SIG = "setRepresentative(string,bool)";
+    static final String REP_ABOVE_SIG = "setRepresentativeAbove(uint256)";
+    static final String REBIND_SIG = "rebind(string,address)";
+    static final String UNBIND_SIG = "unbind(string)";
+    static final String SET_GOVERNANCE_SIG = "setGovernance(address)";
     static final String PROPOSED_EVENT = "Proposed(uint256,string,address,string,bool)";
+    static final String ACTIONS = "grantInitiator, revokeInitiator, suspendValidator, resumeValidator, setValidatorDomain, "
+            + "setDefaultDomain, setRepresentative, setRepresentativeAbove, rebindWallet, unbindWallet";
     /** 名單上的 "*"＝所有鏈上登記、未撤銷的 TPM 設備（與 InitiatorRoles.ALL_DEVICES 相同） */
     static final String ALL = "*";
 
@@ -66,6 +79,10 @@ public class GovernanceClient {
         }
     }
 
+    /** 一個提案要做的呼叫；summary 是預設說明 */
+    record Call(String target, String data, String summary) {
+    }
+
     /** 合約拒絕或送不出去（訊息給使用者看） */
     static final class GovException extends Exception {
         GovException(String message) {
@@ -78,6 +95,9 @@ public class GovernanceClient {
     private final Web3BlockchainService chain;
     private final GovernanceConfig config;
     private volatile Credentials wallet;
+    /** 治理合約的 validators()／wallets()（immutable，查一次就好） */
+    private volatile String validatorRegistry;
+    private volatile String deviceWallets;
 
     GovernanceClient(Web3BlockchainService chain, GovernanceConfig config) {
         this.chain = chain;
@@ -121,31 +141,76 @@ public class GovernanceClient {
         return Hash.sha3String(signature).substring(0, 10).toLowerCase();
     }
 
+    @SuppressWarnings("rawtypes")
+    static String encode(String name, Type... args) {
+        return FunctionEncoder.encode(new Function(name, List.of(args), List.of()));
+    }
+
+    private static final TypeReference<Utf8String> STR = new TypeReference<Utf8String>() {};
+    private static final TypeReference<Address> ADDRESS = new TypeReference<Address>() {};
+    private static final TypeReference<Bool> BOOL = new TypeReference<Bool>() {};
+    private static final TypeReference<Uint256> UINT256 = new TypeReference<Uint256>() {};
+
+    /** ABI 參數解碼成 Java 值；長度不對時丟例外 */
+    @SuppressWarnings("rawtypes")
+    static List<Object> decodeArgs(String data, TypeReference<?>... types) {
+        List<Type> out = FunctionReturnDecoder.decode("0x" + data.substring(10), Utils.convert(List.of(types)));
+        if (out.size() != types.length) {
+            throw new IllegalArgumentException("unexpected call data");
+        }
+        List<Object> values = new ArrayList<>();
+        for (Type t : out) {
+            values.add(t.getValue());
+        }
+        return values;
+    }
+
     /** 已知的函式翻成人看得懂的字；不認得時回傳 null */
     static String describeCall(String data) {
         if (data == null || data.length() < 10) {
             return null;
         }
-        String selector = data.substring(0, 10).toLowerCase();
-        String verb = null;
-        if (selector.equals(selector(GRANT_SIG))) {
-            verb = "grant";
-        } else if (selector.equals(selector(REVOKE_SIG))) {
-            verb = "revoke";
-        }
-        if (verb == null) {
-            return null;
-        }
+        String sel = data.substring(0, 10).toLowerCase();
         try {
-            List<Type> args = FunctionReturnDecoder.decode(
-                    "0x" + data.substring(10),
-                    Utils.convert(List.of(new TypeReference<Utf8String>() {}, new TypeReference<Utf8String>() {})));
-            Object ek = args.get(0).getValue();
-            String who = ALL.equals(ek) ? "all TPM devices" : "initiator " + ek;
-            return verb + " " + who + " service " + args.get(1).getValue();
+            if (sel.equals(selector(GRANT_SIG)) || sel.equals(selector(REVOKE_SIG))) {
+                List<Object> a = decodeArgs(data, STR, STR);
+                String who = ALL.equals(a.get(0)) ? "all TPM devices" : "initiator " + a.get(0);
+                return (sel.equals(selector(GRANT_SIG)) ? "grant " : "revoke ") + who + " service " + a.get(1);
+            }
+            if (sel.equals(selector(SUSPEND_SIG))) {
+                return "suspend Validator " + decodeArgs(data, STR).get(0);
+            }
+            if (sel.equals(selector(RESUME_SIG))) {
+                return "resume Validator " + decodeArgs(data, STR).get(0);
+            }
+            if (sel.equals(selector(SET_DOMAIN_SIG))) {
+                List<Object> a = decodeArgs(data, STR, STR);
+                return "move Validator " + a.get(0) + " to domain " + a.get(1);
+            }
+            if (sel.equals(selector(DEFAULT_DOMAIN_SIG))) {
+                return "set default domain " + decodeArgs(data, STR).get(0);
+            }
+            if (sel.equals(selector(SET_REP_SIG))) {
+                List<Object> a = decodeArgs(data, STR, BOOL);
+                return (Boolean.TRUE.equals(a.get(1)) ? "mark" : "unmark") + " Validator " + a.get(0) + " as representative";
+            }
+            if (sel.equals(selector(REP_ABOVE_SIG))) {
+                return "use representatives when a domain has more than " + decodeArgs(data, UINT256).get(0) + " Validators";
+            }
+            if (sel.equals(selector(REBIND_SIG))) {
+                List<Object> a = decodeArgs(data, STR, ADDRESS);
+                return "rebind voting wallet of " + a.get(0) + " to " + a.get(1);
+            }
+            if (sel.equals(selector(UNBIND_SIG))) {
+                return "unbind voting wallet of " + decodeArgs(data, STR).get(0);
+            }
+            if (sel.equals(selector(SET_GOVERNANCE_SIG))) {
+                return "hand over to governance contract " + decodeArgs(data, ADDRESS).get(0);
+            }
         } catch (Exception e) {
             return null;
         }
+        return null;
     }
 
     /** eth_call 失敗時的原因（合約的 require 訊息）；成功時為 null */
@@ -187,8 +252,10 @@ public class GovernanceClient {
      * <ul>
      * <li>GET /api/gov：這台的投票身分、參數、最近的提案、目前的發起者角色</li>
      * <li>GET /api/gov/&lt;id&gt;</li>
-     * <li>POST /api/gov/propose：{"action":"grantInitiator"|"revokeInitiator","ek","service","description"}
-     *     或 {"target","data","description"}</li>
+     * <li>POST /api/gov/propose：{"action":…, 參數…, "description"} 或 {"target","data","description"}。action：
+     *     grantInitiator／revokeInitiator {ek, service}、suspendValidator／resumeValidator {ek}、
+     *     setValidatorDomain {ek, domain}、setDefaultDomain {domain}、setRepresentative {ek, representative}、
+     *     setRepresentativeAbove {n}、rebindWallet {ek, wallet}、unbindWallet {ek}</li>
      * <li>POST /api/gov/&lt;id&gt;/approve|reject|execute</li>
      * </ul>
      * POST 只接受本機（和送任務、取消任務一樣）：投票是這台設備的決定，不能由別台替它投。
@@ -248,7 +315,9 @@ public class GovernanceClient {
                 .put("canVote", ek != null)
                 .put("proposalLifetimeSec", uint(view(config.getGovernance(), "proposalLifetime", List.of(), UINT)))
                 .put("recoveryDelaySec", uint(view(config.getGovernance(), "recoveryDelay", List.of(), UINT)))
-                .put("recoveryKey", address(view(config.getGovernance(), "recoveryKey", List.of(), ADDR)));
+                .put("recoveryKey", address(view(config.getGovernance(), "recoveryKey", List.of(), ADDR)))
+                .put("validatorRegistry", Optional.ofNullable(validatorRegistryOrNull()).orElse(""))
+                .put("deviceWallets", Optional.ofNullable(deviceWalletsOrNull()).orElse(""));
         long count = uint(view(config.getGovernance(), "proposalCount", List.of(), UINT));
         out.put("proposalCount", count);
         JSONArray list = new JSONArray();
@@ -361,7 +430,44 @@ public class GovernanceClient {
         if (target.equalsIgnoreCase(config.getGovernance())) {
             return "HiBAGovernance";
         }
+        if (target.equalsIgnoreCase(validatorRegistryOrNull())) {
+            return "ValidatorRegistry";
+        }
+        if (target.equalsIgnoreCase(deviceWalletsOrNull())) {
+            return "DeviceWallets";
+        }
         return target;
+    }
+
+    /** 治理合約讀 Validator 名單的 ValidatorRegistry；查不到時為 null */
+    @SuppressWarnings("rawtypes")
+    String validatorRegistryOrNull() {
+        String v = validatorRegistry;
+        if (v == null) {
+            List<Type> r = callOrNull(config.getGovernance(), "validators", List.of(), ADDR);
+            v = r == null ? null : address(r);
+            validatorRegistry = v;
+        }
+        return v;
+    }
+
+    /** 治理合約認投票錢包的合約（DeviceWallets；第一版是 FileMetadata）；查不到時為 null */
+    @SuppressWarnings("rawtypes")
+    String deviceWalletsOrNull() {
+        String v = deviceWallets;
+        if (v == null) {
+            List<Type> r = callOrNull(config.getGovernance(), "wallets", List.of(), ADDR);
+            v = r == null ? null : address(r);
+            deviceWallets = v;
+        }
+        return v;
+    }
+
+    private String required(String address, String what) throws GovException {
+        if (address == null) {
+            throw new GovException("cannot read the " + what + " address from the governance contract (chain unreachable?)");
+        }
+        return address;
     }
 
     // =====================================================================
@@ -370,43 +476,28 @@ public class GovernanceClient {
 
     JSONObject propose(JSONObject req) throws Exception {
         String action = req.optString("action", "");
-        String target;
-        String data;
         String description = req.optString("description", "").trim();
-        if (action.equals("grantInitiator") || action.equals("revokeInitiator")) {
-            if (!config.rolesEnabled()) {
-                throw new GovException("InitiatorRegistry not configured on this node");
-            }
-            String ek = req.optString("ek", "").trim().toUpperCase();
-            if (ek.equals("ALL")) {
-                ek = ALL;
-            }
-            String service = req.optString("service", "").trim();
-            if (!(ek.equals(ALL) || ek.matches("[0-9A-F]{16,128}")) || service.isEmpty()) {
-                throw new GovException("ek (hex EK fingerprint, or \"*\" for all TPM devices) and service are required");
-            }
-            boolean grant = action.equals("grantInitiator");
-            if (grant && !ek.equals(ALL) && !chain.isDeviceActive(ek)) {
-                // 只有 TPM 設備（鏈上登記、未撤銷）可以發起任務
-                throw new GovException("EK " + ek.substring(0, 8) + "… is not an active registered TPM device");
-            }
-            target = config.getInitiatorRegistry();
-            data = grant ? grantData(ek, service) : revokeData(ek, service);
-            if (description.isEmpty()) {
-                String who = ek.equals(ALL) ? "all TPM devices" : "initiator " + ek.substring(0, 8) + "…";
-                description = (grant ? "grant " : "revoke ") + who + " service " + service;
-            }
-        } else if (action.isEmpty() && req.has("target") && req.has("data")) {
-            target = req.getString("target").trim();
-            data = req.getString("data").trim();
+        Call c;
+        if (action.isEmpty() && req.has("target") && req.has("data")) {
+            String target = req.getString("target").trim();
+            String data = req.getString("data").trim();
             if (!target.matches("0x[0-9a-fA-F]{40}") || !data.matches("0x([0-9a-fA-F]{2})+")) {
                 throw new GovException("target must be an address and data a hex string");
             }
+            c = new Call(target, data, Optional.ofNullable(describeCall(data)).orElse("call " + target));
         } else {
-            throw new GovException("action must be grantInitiator or revokeInitiator (or give target and data)");
+            c = namedCall(action, req);
+            // 執行時會失敗的提案（例如已經暫停、已經授權、ValidatorRegistry 還沒交給治理合約）先擋下
+            String reason = simulateExecution(c);
+            if (reason != null) {
+                throw new GovException("this change would fail when executed: " + reason);
+            }
+        }
+        if (description.isEmpty()) {
+            description = c.summary();
         }
         String call = FunctionEncoder.encode(new Function("propose", List.of(
-                new Address(target), new DynamicBytes(Numeric.hexStringToByteArray(data)), new Utf8String(description)),
+                new Address(c.target()), new DynamicBytes(Numeric.hexStringToByteArray(c.data())), new Utf8String(description)),
                 List.of()));
         TransactionReceipt r = transact(call);
         long id = proposedId(r);
@@ -414,6 +505,115 @@ public class GovernanceClient {
         JSONObject out = new JSONObject().put("tx", r.getTransactionHash()).put("proposalId", id);
         JSONObject p = id >= 0 ? proposal(id, myEk()) : null;
         return p == null ? out : out.put("proposal", p);
+    }
+
+    /** 具名的提案：檢查參數（不連鏈）後組出呼叫 */
+    Call namedCall(String action, JSONObject req) throws GovException {
+        switch (action) {
+            case "grantInitiator", "revokeInitiator" -> {
+                if (!config.rolesEnabled()) {
+                    throw new GovException("InitiatorRegistry not configured on this node");
+                }
+                String ek = req.optString("ek", "").trim().toUpperCase();
+                if (ek.equals("ALL")) {
+                    ek = ALL;
+                }
+                String service = req.optString("service", "").trim();
+                if (!(ek.equals(ALL) || ek.matches("[0-9A-F]{16,128}")) || service.isEmpty()) {
+                    throw new GovException("ek (hex EK fingerprint, or \"*\" for all TPM devices) and service are required");
+                }
+                boolean grant = action.equals("grantInitiator");
+                if (grant && !ek.equals(ALL) && !chain.isDeviceActive(ek)) {
+                    // 只有 TPM 設備（鏈上登記、未撤銷）可以發起任務
+                    throw new GovException("EK " + ek.substring(0, 8) + "… is not an active registered TPM device");
+                }
+                String who = ek.equals(ALL) ? "all TPM devices" : "initiator " + shortEk(ek);
+                return new Call(config.getInitiatorRegistry(), grant ? grantData(ek, service) : revokeData(ek, service),
+                        (grant ? "grant " : "revoke ") + who + " service " + service);
+            }
+            case "suspendValidator", "resumeValidator" -> {
+                String ek = ekParam(req);
+                boolean suspend = action.equals("suspendValidator");
+                return new Call(required(validatorRegistryOrNull(), "ValidatorRegistry"),
+                        encode(action, new Utf8String(ek)), (suspend ? "suspend" : "resume") + " Validator " + shortEk(ek));
+            }
+            case "setValidatorDomain" -> {
+                String ek = ekParam(req);
+                String domain = domainParam(req);
+                return new Call(required(validatorRegistryOrNull(), "ValidatorRegistry"),
+                        encode("setDomain", new Utf8String(ek), new Utf8String(domain)),
+                        "move Validator " + shortEk(ek) + " to domain " + domain);
+            }
+            case "setDefaultDomain" -> {
+                String domain = domainParam(req);
+                return new Call(required(validatorRegistryOrNull(), "ValidatorRegistry"),
+                        encode("setDefaultDomain", new Utf8String(domain)), "set default domain " + domain);
+            }
+            case "setRepresentative" -> {
+                String ek = ekParam(req);
+                if (!(req.opt("representative") instanceof Boolean)) {
+                    throw new GovException("representative (true or false) is required");
+                }
+                boolean on = req.getBoolean("representative");
+                return new Call(required(validatorRegistryOrNull(), "ValidatorRegistry"),
+                        encode("setRepresentative", new Utf8String(ek), new Bool(on)),
+                        (on ? "mark" : "unmark") + " Validator " + shortEk(ek) + " as representative");
+            }
+            case "setRepresentativeAbove" -> {
+                long n = req.optLong("n", -1);
+                if (n < 0) {
+                    throw new GovException("n (0 = always every Validator votes) is required");
+                }
+                return new Call(required(validatorRegistryOrNull(), "ValidatorRegistry"),
+                        encode("setRepresentativeAbove", new Uint256(n)),
+                        "use representatives when a domain has more than " + n + " Validators");
+            }
+            case "rebindWallet" -> {
+                String ek = ekParam(req);
+                String w = req.optString("wallet", "").trim();
+                if (!w.matches("0x[0-9a-fA-F]{40}")) {
+                    throw new GovException("wallet (0x address) is required");
+                }
+                return new Call(required(deviceWalletsOrNull(), "DeviceWallets"),
+                        encode("rebind", new Utf8String(ek), new Address(w)),
+                        "rebind voting wallet of " + shortEk(ek) + " to " + w);
+            }
+            case "unbindWallet" -> {
+                String ek = ekParam(req);
+                return new Call(required(deviceWalletsOrNull(), "DeviceWallets"),
+                        encode("unbind", new Utf8String(ek)), "unbind voting wallet of " + shortEk(ek));
+            }
+            default -> throw new GovException("unknown action \"" + action + "\"; use " + ACTIONS + " (or give target and data)");
+        }
+    }
+
+    private static String ekParam(JSONObject req) throws GovException {
+        String ek = req.optString("ek", "").trim().toUpperCase();
+        if (!ek.matches("[0-9A-F]{16,128}")) {
+            throw new GovException("ek (hex EK fingerprint) is required");
+        }
+        return ek;
+    }
+
+    private static String domainParam(JSONObject req) throws GovException {
+        String d = req.optString("domain", "").trim();
+        if (!d.matches("[A-Za-z0-9._-]{1,64}")) {
+            throw new GovException("domain (letters, digits, . _ -, up to 64) is required");
+        }
+        return d;
+    }
+
+    static String shortEk(String ek) {
+        return ek.length() > 8 ? ek.substring(0, 8) + "…" : ek;
+    }
+
+    /** 以治理合約的身分模擬這個呼叫；會成功時回傳 null，否則回傳原因 */
+    private String simulateExecution(Call c) throws Exception {
+        EthCall r = chain.web3j().ethCall(
+                        Transaction.createEthCallTransaction(config.getGovernance(), c.target(), c.data()),
+                        DefaultBlockParameterName.LATEST)
+                .send();
+        return revertReason(r);
     }
 
     JSONObject act(long id, String verb) throws Exception {

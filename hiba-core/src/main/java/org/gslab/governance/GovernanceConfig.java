@@ -16,8 +16,8 @@ import org.json.JSONObject;
 @Slf4j
 public final class GovernanceConfig {
 
-    /** deploy/besu/deploy_governance.sh 部署（2026-12-09，第一階段） */
-    static final String DEFAULT_GOVERNANCE = "0x84918124060f8922B3124942c00d409314ad0938";
+    /** deploy/besu/deploy_governance.sh 部署（2026-12-14，第二階段：DeviceWallets 錢包表；第一版 0x84918124… 已停用） */
+    static final String DEFAULT_GOVERNANCE = "0x9488A2aBe556C4cE76A210A61594DD7867c493B8";
     static final String DEFAULT_INITIATOR_REGISTRY = "0x648EA9615A528Bc2ac192eF315A8498D1C198589";
 
     private final String governance;
