@@ -126,15 +126,17 @@ public class getFileDistributor extends Distributor {
                 return null;
             }
 
-            // 檢查本地資源清單中是否有請求的檔案
             Object resourceObj = resourceInThisTier.get("fileName");
             List<String> localFileResources = new ArrayList<>();
 
             if (resourceObj instanceof List) {
                 localFileResources = (List<String>) resourceObj;
-            } // 檢查本地是否有請求的檔案
+            }
 
-            if (localFileResources.contains(requestedFileName)) {
+            // resourceInThisTier 含底下所有節點、下層 broker 的檔案；只有 broker 自己的 files/ 裡真的有，才派本機任務。
+            // 否則會替別台的檔案多派一個注定失敗的本機任務，失敗訊息還會蓋掉真正的結果
+            // （這裡的 localResource 在 DistributionThreadExecutor 建立時是空的，不能用）
+            if (localFileResources.contains(requestedFileName) && isBrokerOwnFile(requestedFileName)) {
                 TaskAssignment assignment = new TaskAssignment();
                 assignment.setRequestName(taskRequest.getRequestName());
                 assignment.setServiceName(taskRequest.getServiceName());
@@ -427,6 +429,15 @@ public class getFileDistributor extends Distributor {
         }
     }
 
+    /** broker 自己的 files/ 目錄裡有這個檔案（不接受子目錄或 ..） */
+    static boolean isBrokerOwnFile(String fileName) {
+        if (fileName == null || fileName.isEmpty() || fileName.contains("/") || fileName.contains("\\")
+                || fileName.equals("..") || fileName.equals(".")) {
+            return false;
+        }
+        return new File("./files", fileName).isFile();
+    }
+
     private FileCollectionResult collectAvailableFiles(String requestedFileName, Map<String, Object> workInfo) {
         List<File> availableFiles = new ArrayList<>();
         List<String> sourceNodes = new ArrayList<>();
@@ -457,7 +468,9 @@ public class getFileDistributor extends Distributor {
     private void collectNodeFiles(String requestedFileName, List<File> availableFiles, List<String> sourceNodes) {
         logger.atDebug().log("nodeAllResult contains {} entries", nodeAllResult.size());
 
-        for (Map.Entry<String, Map<String, Object>> entry : nodeAllResult.entrySet()) {
+        // 用複本列舉：preserveBlockchainMetadata 會把「實際來源節點」加進 nodeAllResult（經下層 broker 轉來的檔案，
+        // 來源節點和回報結果的節點不同），直接列舉會 ConcurrentModificationException，檔案就傳不到請求節點
+        for (Map.Entry<String, Map<String, Object>> entry : new ArrayList<>(nodeAllResult.entrySet())) {
             String nodeName = entry.getKey();
             Map<String, Object> nodeResult = entry.getValue();
 
