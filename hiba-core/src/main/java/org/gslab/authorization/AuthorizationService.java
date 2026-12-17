@@ -61,6 +61,8 @@ public final class AuthorizationService {
     private final List<TaskCheck> checks;
     /** 發起者角色（鏈上 InitiatorRegistry）；沒有設定位址時為 null＝不檢查角色 */
     private volatile InitiatorRoles roles;
+    /** 任務安全政策（鏈上 ServicePolicy）；沒有設定位址時為 null。第 2b 階段只記錄「依新規則會不會通過」 */
+    private volatile ServicePolicy policy;
     /** 上層 broker 的 EK（非 Validator 節點用來自動決定網域）；測試可替換 */
     Supplier<String> upperBrokerEk = () -> SignRelay.get().upperBrokerEk();
     /** 上次決定的網域與來源（變動時記 log 一次） */
@@ -77,13 +79,14 @@ public final class AuthorizationService {
      * @param summary    各網域簽章數，例如 "default 3/5 (need 3)"
      * @param refusals   驗證過簽章的拒絕聲明
      * @param notes      沒回應、轉送失敗等說明（未簽名，僅供除錯）
+     * @param policy     依鏈上 ServicePolicy 的評估（{@link #policyOutcome}）；沒有政策時為 null。目前只記錄，不影響派送
      */
     public record AttachResult(
             boolean attached, int signatures, boolean majority, String summary, List<Refusal> refusals,
-            List<String> notes) {
+            List<String> notes, JSONObject policy) {
 
         static AttachResult none(String why) {
-            return new AttachResult(false, 0, false, why, List.of(), List.of());
+            return new AttachResult(false, 0, false, why, List.of(), List.of(), null);
         }
 
         /** 給 /api/tasks 的摘要（拒絕聲明附完整內容與簽章，任何人都能重新驗證） */
@@ -103,6 +106,9 @@ public final class AuthorizationService {
             if (!notes.isEmpty()) {
                 o.put("notes", new org.json.JSONArray(notes));
             }
+            if (policy != null) {
+                o.put("policy", policy);
+            }
             return o;
         }
     }
@@ -118,11 +124,25 @@ public final class AuthorizationService {
         if (gov != null && gov.rolesEnabled()) {
             this.roles = InitiatorRoles.onChain(chain, gov.getInitiatorRegistry());
         }
+        if (gov != null && gov.policyEnabled()) {
+            this.policy = ServicePolicy.onChain(chain, gov.getServicePolicy());
+        }
     }
 
     /** 測試用 */
     void setInitiatorRoles(InitiatorRoles roles) {
         this.roles = roles;
+    }
+
+    /** 測試用 */
+    void setServicePolicy(ServicePolicy policy) {
+        this.policy = policy;
+    }
+
+    /** 目前的政策（/api/gov 顯示用）；沒有設定或讀不到時為 empty */
+    public Optional<ServicePolicy.Snapshot> servicePolicy() {
+        ServicePolicy p = policy;
+        return p == null ? Optional.empty() : p.current();
     }
 
     /** 測試用：可換上假的鏈與名單（不啟動簽章服務、不設成全域實例） */
@@ -381,6 +401,7 @@ public final class AuthorizationService {
                         .append(need)
                         .append(')');
             }
+            JSONObject policyResult = evaluatePolicy(serviceName, byDomain, set, cert.shortId());
             String refusalNote = refusals.isEmpty()
                     ? ""
                     : " — refused by " + refusals.stream().map(Refusal::describe)
@@ -396,11 +417,69 @@ public final class AuthorizationService {
                         notes.isEmpty() ? "" : " — " + String.join("; ", notes));
             }
             return new AttachResult(
-                    true, cert.signatures.size(), anyMajority, summary.toString(), refusals, notes);
+                    true, cert.signatures.size(), anyMajority, summary.toString(), refusals, notes, policyResult);
         } catch (Exception e) {
             log.warn("[Auth] Failed to build authorization for {}: {}", targetNode, e.getMessage());
             return AttachResult.none("failed: " + e.getMessage());
         }
+    }
+
+    /** 查鏈上政策並記錄（第 2b 階段：只記錄，不影響派送）；沒有設定政策時為 null */
+    private JSONObject evaluatePolicy(String serviceName, Map<String, Integer> byDomain, ValidatorSet set, String certId) {
+        ServicePolicy p = policy;
+        if (p == null) {
+            return null;
+        }
+        Optional<ServicePolicy.Snapshot> snap = p.current();
+        if (snap.isEmpty()) {
+            log.warn("[Policy] Service policy unavailable ({}), cannot rate {}", p.source(), serviceName);
+            return new JSONObject().put("outcome", "unavailable").put("mode", "log");
+        }
+        ServicePolicy.Level lv = snap.get().levelOf(serviceName);
+        JSONObject o = policyOutcome(lv, byDomain, set);
+        String msg = "[Policy] Certificate {} {} is {} (policy v{}): needs {} signatures{} — has {} → {} (log only)";
+        Object[] args = {certId, serviceName, lv.label(), lv.policyVersion(), o.getString("need"),
+                lv.rule().reviewers() > 0 ? " + " + lv.rule().reviewers() + " operator approval(s)" : "",
+                o.getString("has"), o.getString("outcome")};
+        if ("pass".equals(o.getString("outcome"))) {
+            log.info(msg, args);
+        } else {
+            log.warn(msg, args);
+        }
+        return o;
+    }
+
+    /**
+     * 依政策的等級規則評估收到的簽章（和執行節點一樣以網域計算；任一網域達到就算）。
+     * outcome：pass＝簽章夠且不需人工核准；review＝簽章夠但要等人工核准；insufficient＝簽章不夠。
+     */
+    static JSONObject policyOutcome(ServicePolicy.Level lv, Map<String, Integer> byDomain, ValidatorSet set) {
+        StringBuilder need = new StringBuilder();
+        StringBuilder has = new StringBuilder();
+        boolean enough = false;
+        for (Map.Entry<String, Integer> e : byDomain.entrySet()) {
+            int n = set.domainSize(e.getKey());
+            int req = lv.rule().required(n);
+            enough |= req > 0 && e.getValue() >= req;
+            if (need.length() > 0) {
+                need.append(", ");
+                has.append(", ");
+            }
+            need.append(e.getKey()).append(' ').append(req).append('/').append(n);
+            has.append(e.getKey()).append(' ').append(e.getValue());
+        }
+        String outcome = !enough ? "insufficient" : lv.rule().reviewers() > 0 ? "review" : "pass";
+        return new JSONObject()
+                .put("service", lv.service())
+                .put("level", lv.level())
+                .put("listed", lv.listed())
+                .put("policyVersion", lv.policyVersion())
+                .put("rule", lv.rule().fraction())
+                .put("reviewers", lv.rule().reviewers())
+                .put("need", need.toString())
+                .put("has", has.toString())
+                .put("outcome", outcome)
+                .put("mode", "log");
     }
 
     /**

@@ -17,6 +17,7 @@ import org.web3j.abi.TypeReference;
 import org.web3j.abi.Utils;
 import org.web3j.abi.datatypes.Address;
 import org.web3j.abi.datatypes.Bool;
+import org.web3j.abi.datatypes.DynamicArray;
 import org.web3j.abi.datatypes.DynamicBytes;
 import org.web3j.abi.datatypes.Function;
 import org.web3j.abi.datatypes.Type;
@@ -62,9 +63,14 @@ public class GovernanceClient {
     static final String REBIND_SIG = "rebind(string,address)";
     static final String UNBIND_SIG = "unbind(string)";
     static final String SET_GOVERNANCE_SIG = "setGovernance(address)";
+    static final String SET_SERVICES_SIG = "setServices(string[],uint8[])";
+    static final String REMOVE_SERVICE_SIG = "removeService(string)";
+    static final String SET_RULE_SIG = "setRule(uint8,uint8,uint8,uint8)";
+    static final String REVIEW_TIMEOUT_SIG = "setReviewTimeout(uint256)";
     static final String PROPOSED_EVENT = "Proposed(uint256,string,address,string,bool)";
     static final String ACTIONS = "grantInitiator, revokeInitiator, suspendValidator, resumeValidator, setValidatorDomain, "
-            + "setDefaultDomain, setRepresentative, setRepresentativeAbove, rebindWallet, unbindWallet";
+            + "setDefaultDomain, setRepresentative, setRepresentativeAbove, rebindWallet, unbindWallet, "
+            + "setServiceLevel, removeService, setLevelRule, setReviewTimeout";
     /** 名單上的 "*"＝所有鏈上登記、未撤銷的 TPM 設備（與 InitiatorRoles.ALL_DEVICES 相同） */
     static final String ALL = "*";
 
@@ -150,6 +156,9 @@ public class GovernanceClient {
     private static final TypeReference<Address> ADDRESS = new TypeReference<Address>() {};
     private static final TypeReference<Bool> BOOL = new TypeReference<Bool>() {};
     private static final TypeReference<Uint256> UINT256 = new TypeReference<Uint256>() {};
+    private static final TypeReference<Uint8> UINT8 = new TypeReference<Uint8>() {};
+    private static final TypeReference<DynamicArray<Utf8String>> STR_ARRAY = new TypeReference<DynamicArray<Utf8String>>() {};
+    private static final TypeReference<DynamicArray<Uint8>> UINT8_ARRAY = new TypeReference<DynamicArray<Uint8>>() {};
 
     /** ABI 參數解碼成 Java 值；長度不對時丟例外 */
     @SuppressWarnings("rawtypes")
@@ -207,10 +216,39 @@ public class GovernanceClient {
             if (sel.equals(selector(SET_GOVERNANCE_SIG))) {
                 return "hand over to governance contract " + decodeArgs(data, ADDRESS).get(0);
             }
+            if (sel.equals(selector(SET_SERVICES_SIG))) {
+                List<Object> a = decodeArgs(data, STR_ARRAY, UINT8_ARRAY);
+                List<?> names = (List<?>) a.get(0);
+                List<?> levels = (List<?>) a.get(1);
+                if (names.size() != levels.size()) {
+                    return null;
+                }
+                List<String> parts = new ArrayList<>();
+                for (int i = 0; i < names.size(); i++) {
+                    parts.add(((Utf8String) names.get(i)).getValue() + " → L" + ((Uint8) levels.get(i)).getValue());
+                }
+                return "set service level " + String.join(", ", parts);
+            }
+            if (sel.equals(selector(REMOVE_SERVICE_SIG))) {
+                return "unlist service " + decodeArgs(data, STR).get(0) + " (treated as L3)";
+            }
+            if (sel.equals(selector(SET_RULE_SIG))) {
+                List<Object> a = decodeArgs(data, UINT8, UINT8, UINT8, UINT8);
+                return ruleSummary(((BigInteger) a.get(0)).intValue(), ((BigInteger) a.get(1)).intValue(),
+                        ((BigInteger) a.get(2)).intValue(), ((BigInteger) a.get(3)).intValue());
+            }
+            if (sel.equals(selector(REVIEW_TIMEOUT_SIG))) {
+                return "set operator review timeout to " + decodeArgs(data, UINT256).get(0) + " s";
+            }
         } catch (Exception e) {
             return null;
         }
         return null;
+    }
+
+    static String ruleSummary(int level, int num, int den, int reviewers) {
+        return "set L" + level + " rule: floor(n×" + num + "/" + den + ")+1 signatures (" + Math.min(5, 5 * num / Math.max(1, den) + 1)
+                + "/5)" + (reviewers > 0 ? " + " + reviewers + " operator approval(s)" : ", no operator approval");
     }
 
     /** eth_call 失敗時的原因（合約的 require 訊息）；成功時為 null */
@@ -311,6 +349,7 @@ public class GovernanceClient {
         JSONObject out = new JSONObject()
                 .put("governance", config.getGovernance())
                 .put("initiatorRegistry", config.getInitiatorRegistry())
+                .put("servicePolicy", config.getServicePolicy())
                 .put("wallet", w.getAddress())
                 .put("voterEk", ek == null ? "" : ek)
                 .put("canVote", ek != null)
@@ -331,6 +370,10 @@ public class GovernanceClient {
         out.put("proposals", list);
         if (config.rolesEnabled()) {
             out.put("initiators", grants());
+        }
+        if (config.policyEnabled() && chain != null) {
+            org.gslab.authorization.ServicePolicy.fetch(chain, config.getServicePolicy())
+                    .ifPresent(p -> out.put("policy", p.toJson()));
         }
         return out;
     }
@@ -436,6 +479,9 @@ public class GovernanceClient {
         }
         if (target.equalsIgnoreCase(deviceWalletsOrNull())) {
             return "DeviceWallets";
+        }
+        if (target.equalsIgnoreCase(config.getServicePolicy())) {
+            return "ServicePolicy";
         }
         return target;
     }
@@ -584,8 +630,91 @@ public class GovernanceClient {
                 return new Call(required(deviceWalletsOrNull(), "DeviceWallets"),
                         encode("unbind", new Utf8String(ek)), "unbind voting wallet of " + shortEk(ek));
             }
+            case "setServiceLevel" -> {
+                // {service, level} 或一次多個 {services: {"getFile": 1, …}}
+                List<String> names = new ArrayList<>();
+                List<Integer> levels = new ArrayList<>();
+                JSONObject many = req.optJSONObject("services");
+                if (many != null) {
+                    for (String k : many.keySet().stream().sorted().toList()) {
+                        names.add(serviceName(k));
+                        levels.add(levelValue(many.opt(k)));
+                    }
+                } else {
+                    names.add(serviceName(req.optString("service", "")));
+                    levels.add(levelValue(req.opt("level")));
+                }
+                if (names.isEmpty()) {
+                    throw new GovException("service and level (0-3), or services {name: level}, are required");
+                }
+                List<Utf8String> n = names.stream().map(Utf8String::new).toList();
+                List<Uint8> l = levels.stream().map(i -> new Uint8(i.longValue())).toList();
+                List<String> parts = new ArrayList<>();
+                for (int i = 0; i < names.size(); i++) {
+                    parts.add(names.get(i) + " → L" + levels.get(i));
+                }
+                return new Call(policyAddress(),
+                        encode("setServices", new DynamicArray<>(Utf8String.class, n), new DynamicArray<>(Uint8.class, l)),
+                        "set service level " + String.join(", ", parts));
+            }
+            case "removeService" -> {
+                String name = serviceName(req.optString("service", ""));
+                return new Call(policyAddress(), encode("removeService", new Utf8String(name)),
+                        "unlist service " + name + " (treated as L3)");
+            }
+            case "setLevelRule" -> {
+                int level = levelValue(req.opt("level"));
+                int num = smallInt(req, "num");
+                int den = smallInt(req, "den");
+                int reviewers = smallInt(req, "reviewers");
+                if (den == 0 || num >= den) {
+                    throw new GovException("need 0 <= num < den (1/2 = majority, 2/3 = BFT)");
+                }
+                return new Call(policyAddress(),
+                        encode("setRule", new Uint8(level), new Uint8(num), new Uint8(den), new Uint8(reviewers)),
+                        ruleSummary(level, num, den, reviewers));
+            }
+            case "setReviewTimeout" -> {
+                long sec = req.optLong("seconds", -1);
+                if (sec < 60 || sec > 7 * 86400) {
+                    throw new GovException("seconds (60 to 604800) is required");
+                }
+                return new Call(policyAddress(), encode("setReviewTimeout", new Uint256(sec)),
+                        "set operator review timeout to " + sec + " s");
+            }
             default -> throw new GovException("unknown action \"" + action + "\"; use " + ACTIONS + " (or give target and data)");
         }
+    }
+
+    private String policyAddress() throws GovException {
+        if (!config.policyEnabled()) {
+            throw new GovException("ServicePolicy not configured on this node");
+        }
+        return config.getServicePolicy();
+    }
+
+    private static String serviceName(String s) throws GovException {
+        String n = s == null ? "" : s.trim();
+        if (!n.matches("[A-Za-z0-9._-]{1,64}")) {
+            throw new GovException("service (letters, digits, . _ -, up to 64) is required");
+        }
+        return n;
+    }
+
+    private static int levelValue(Object v) throws GovException {
+        int lv = v instanceof Number num ? num.intValue() : v instanceof String str && str.matches("[0-3]") ? Integer.parseInt(str) : -1;
+        if (lv < 0 || lv > 3 || (v instanceof Number num && num.doubleValue() != lv)) {
+            throw new GovException("level must be 0, 1, 2 or 3");
+        }
+        return lv;
+    }
+
+    private static int smallInt(JSONObject req, String key) throws GovException {
+        Object v = req.opt(key);
+        if (!(v instanceof Number num) || num.doubleValue() != num.intValue() || num.intValue() < 0 || num.intValue() > 255) {
+            throw new GovException(key + " (0-255) is required");
+        }
+        return num.intValue();
     }
 
     private static String ekParam(JSONObject req) throws GovException {

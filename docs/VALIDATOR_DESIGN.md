@@ -118,15 +118,20 @@ Worker（設備）
 | 階段 | 內容 | 上線方式 |
 |---|---|---|
 | 2a | 決策介面（`Decision`、`TaskCheck`，`addCheck` 掛新模組）；現有檢查搬進來；TPM 簽名的拒絕聲明（`Refusal`，HTTP 403 與轉送回覆都帶）；`REFUSED`、`AUTHORIZING`；`/api/tasks` 的 `authorization` 欄位（requestId 已在發起憑據裡） | 行為不變，只多出理由與狀態（**已實作，2026-12-15**） |
-| 2b | ServicePolicy 合約＋治理提案（/gov 新選項）；登記現有 7 個服務的等級；憑證 V2 | log：只記錄「這個任務是幾級、依新規則會不會通過」 |
+| 2b | ServicePolicy 合約（`hiba-core/contract/ServicePolicy.sol`，`deploy/besu/deploy_policy.sh`）＋治理提案（/gov 與 `hiba_ctl gov level／unlist／rule／review-timeout`）；部署時登記現有 7 個服務的等級；broker 依政策評估收到的簽章，記在 `/api/tasks` 的 `authorization.policy` | log：只記錄「這個任務是幾級、依新規則會不會通過」，不影響派送（**已實作，2026-12-16**）。憑證 V2 移到 2d：等所有節點都看得懂 V2 之後才開始送，避免換版期間舊版 Validator 驗不過 |
 | 2c | Worker 本地安全政策 | log → enforce |
 | 2d | 依等級的門檻（L2、L3 用 4/5）；REVIEW 與 `AWAITING_APPROVAL`；本機核准頁 | log → enforce |
 | 之後 | Capability（設備 TPM 簽的能力清單）、Safety（參數規則）檢查模組；AI 派送 | 有實際需求時再做 |
 
-## 8. 待決定
+## 8. 決定（2026-12-16，之後可以投票修改）
 
-1. 現有 7 個服務（getFile、getModel、trainDeepModel、BlockchainFileIntegrity、BlockchainFileProtect、InitializeDevice、NTP）各是幾級。
-2. L3 需要幾台經人工核准（全部 4 台，還是至少 1～2 台）。
-3. REVIEW 的期限。
-4. 政策要不要分網域（不同站點不同等級），還是全網一份。
-5. 本地安全政策只能由該台的 root 修改（env.json），還是也要提供本機頁面。
+| # | 項目 | 決定 |
+|---|---|---|
+| 1 | 7 個服務的等級 | L0 BlockchainFileIntegrity（只比對雜湊）；L1 getFile、getModel；L2 trainDeepModel（大量運算）、BlockchainFileProtect（寫入鏈上）；L3 NTP（改系統時間，影響簽章期限與防重放）、InitializeDevice（刪除 log 與收到的檔案，無法復原） |
+| 2 | L3 要幾人核准 | 至少 1 人（目前只有一位操作者；合約規定 L3 至少 1 人，投票也不能改成 0） |
+| 3 | 人工核准期限 | 10 分鐘，逾時取消（合約允許 60 秒～7 天） |
+| 4 | 分不分網域 | 全網一份；門檻仍以執行節點所屬網域的 Validator 數計算 |
+| 5 | 本地安全政策怎麼改 | 只由該台的 root 改 env.json，不另外做網頁（少一個可被攻擊的入口） |
+
+等級規則（合約預設）：L0、L1 需要 floor(n/2)+1（5 台要 3 台）；L2、L3 需要 floor(2n/3)+1（5 台要 4 台）。
+高等級的規則不能比低等級鬆，由合約檢查。

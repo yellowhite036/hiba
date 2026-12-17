@@ -101,6 +101,7 @@
   #result:empty { display: none; }
   #result.err { color: var(--bad); }
   #result.ok { color: var(--ok); }
+  .ratio input { width: 5em; }
   code { font-family: var(--mono); font-size: 13px; background: var(--surface-2); padding: 1px 5px; border-radius: 4px; }
 </style>
 </head>
@@ -158,6 +159,14 @@
         <select id="f-rep" data-f="representative"><option value="true">標記為代表</option><option value="false">取消代表</option></select>
         <label for="f-n" data-f="n">N</label>
         <input id="f-n" data-f="n" type="number" min="0" step="1" placeholder="網域超過 N 台時用代表制；0 = 永遠平等制">
+        <label for="f-level" data-f="level">等級</label>
+        <select id="f-level" data-f="level"><option value="0">L0 唯讀</option><option value="1" selected>L1 一般</option><option value="2">L2 會改東西</option><option value="3">L3 危險、不可逆</option></select>
+        <label for="f-num" data-f="num">簽章比例</label>
+        <div data-f="num" class="ratio"><input id="f-num" type="number" min="0" max="254" step="1" value="2" aria-label="分子"> / <input id="f-den" type="number" min="1" max="255" step="1" value="3" aria-label="分母"> <span class="muted small">需要 floor(n × 分子 / 分母) + 1 個簽章；1/2 = 過半數、2/3 = 5 台要 4 台</span></div>
+        <label for="f-reviewers" data-f="reviewers">人工核准</label>
+        <input id="f-reviewers" data-f="reviewers" type="number" min="0" max="255" step="1" value="0" placeholder="需要幾人核准；L3 至少 1">
+        <label for="f-seconds" data-f="seconds">期限（秒）</label>
+        <input id="f-seconds" data-f="seconds" type="number" min="60" max="604800" step="1" placeholder="60～604800，例如 600 = 10 分鐘">
         <label for="f-wallet" data-f="wallet">新錢包</label>
         <input id="f-wallet" data-f="wallet" class="mono" placeholder="0x…（40 碼十六進位）">
         <label for="f-target" data-f="target">目標合約</label>
@@ -178,6 +187,16 @@
       <table>
         <thead><tr><th>設備</th><th>服務</th><th>操作</th></tr></thead>
         <tbody id="roles"><tr><td colspan="3" class="muted">載入中…</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="panel" aria-labelledby="h-policy">
+    <div class="panel-h"><h2 id="h-policy">任務安全政策</h2><span class="muted small" id="policy-sub">服務的風險等級與各等級的門檻（ServicePolicy）；沒有登記的服務當作 L3</span></div>
+    <div class="panel-b tbl-wrap">
+      <table>
+        <thead><tr><th>等級</th><th>服務</th><th class="num">簽章（5 台時）</th><th class="num">人工核准</th></tr></thead>
+        <tbody id="policy"><tr><td colspan="4" class="muted">載入中…</td></tr></tbody>
       </table>
     </div>
   </section>
@@ -214,6 +233,10 @@
     setRepresentativeAbove: ["代表制門檻 N", ["n"]],
     rebindWallet: ["改綁投票錢包", ["ek", "wallet"]],
     unbindWallet: ["解除投票錢包", ["ek"]],
+    setServiceLevel: ["改服務的風險等級", ["service", "level"]],
+    removeService: ["移除服務登記（之後當作 L3）", ["service"]],
+    setLevelRule: ["改等級的門檻", ["level", "num", "reviewers"]],
+    setReviewTimeout: ["改人工核准期限", ["seconds"]],
     raw: ["任意呼叫（進階）", ["target", "data"]],
   };
   const OTHER = "__other__";
@@ -309,9 +332,11 @@
         <td>${canAct() ? `<button class="btn sm" data-revoke-ek="${esc(r.ek)}" data-revoke-svc="${esc(r.service)}">提案收回</button>` : ""}</td></tr>`).join("")
       : `<tr><td colspan="3" class="muted">沒有任何角色</td></tr>`;
 
+    renderPolicy();
+
     const c = [
       ["治理合約", gov.governance], ["ValidatorRegistry", gov.validatorRegistry], ["DeviceWallets", gov.deviceWallets],
-      ["InitiatorRegistry", gov.initiatorRegistry], ["復原金鑰", gov.recoveryKey],
+      ["InitiatorRegistry", gov.initiatorRegistry], ["ServicePolicy", gov.servicePolicy], ["復原金鑰", gov.recoveryKey],
     ];
     $("contracts").innerHTML = c.map(([k, v]) => `<tr><th>${esc(k)}</th><td class="mono">${esc(v || "–")}</td></tr>`).join("");
 
@@ -320,6 +345,23 @@
       $("new-panel").hidden = !show;
       if (show) fillDevices();
     }
+  }
+
+  const LEVEL_NAMES = ["L0 唯讀", "L1 一般", "L2 會改東西", "L3 危險、不可逆"];
+  function renderPolicy() {
+    const pol = gov.policy;
+    if (!pol) {
+      $("policy").innerHTML = `<tr><td colspan="4" class="muted">${gov.servicePolicy ? "讀不到政策（鏈連不上？）" : "這台還沒有設定 ServicePolicy 合約"}</td></tr>`;
+      return;
+    }
+    $("policy-sub").textContent = `第 ${pol.version} 版・沒有登記的服務當作 L${pol.unlistedLevel}・人工核准最多等 ${Math.round(pol.reviewTimeoutSec / 60)} 分鐘`;
+    $("policy").innerHTML = (pol.rules || []).map((r) => {
+      const svcs = Object.entries(pol.services || {}).filter(([, lv]) => lv === r.level).map(([n]) => n).sort();
+      return `<tr><td>${esc(LEVEL_NAMES[r.level] || `L${r.level}`)}</td>
+        <td class="wrap">${svcs.length ? svcs.map((n) => `<code>${esc(n)}</code>`).join(" ") : `<span class="muted">${r.level === pol.unlistedLevel ? "（沒有登記的服務）" : "–"}</span>`}</td>
+        <td class="num">${esc(r.requiredOf5)}/5<span class="sub2">${esc(r.signatures)}</span></td>
+        <td class="num">${r.reviewers ? `${esc(r.reviewers)} 人` : "不需要"}</td></tr>`;
+    }).join("");
   }
 
   function rowHtml(p) {
@@ -387,6 +429,13 @@
     if (fields.includes("representative")) { body.representative = $("f-rep").value === "true"; lines.push(body.representative ? "標記為代表" : "取消代表"); }
     if (fields.includes("n")) { body.n = $("f-n").value === "" ? -1 : Number($("f-n").value); lines.push(`N = ${$("f-n").value}`); }
     if (fields.includes("wallet")) { body.wallet = $("f-wallet").value.trim(); lines.push(`新錢包 ${body.wallet}`); }
+    if (fields.includes("level")) { body.level = Number($("f-level").value); lines.push(`等級 ${LEVEL_NAMES[body.level]}`); }
+    if (fields.includes("num")) {
+      body.num = Number($("f-num").value); body.den = Number($("f-den").value);
+      lines.push(`簽章 floor(n × ${body.num}/${body.den}) + 1（5 台時 ${Math.min(5, Math.floor(5 * body.num / Math.max(1, body.den)) + 1)} 台）`);
+    }
+    if (fields.includes("reviewers")) { body.reviewers = Number($("f-reviewers").value || 0); lines.push(`人工核准 ${body.reviewers} 人`); }
+    if (fields.includes("seconds")) { body.seconds = Number($("f-seconds").value || 0); lines.push(`期限 ${body.seconds} 秒`); }
     body.description = $("f-desc").value.trim();
     return { body, lines };
   }

@@ -127,8 +127,60 @@ class GovernanceClientTest {
         assertThat(gov.api("POST", "/api/gov/propose", "{\"action\":\"selfDestruct\"}", true)
                 .body().getString("error")).contains("suspendValidator");
 
+        // 沒有設定 ServicePolicy
+        assertThat(gov.api("POST", "/api/gov/propose", "{\"action\":\"removeService\",\"service\":\"NTP\"}", true)
+                .body().getString("error")).contains("ServicePolicy");
+
         GovernanceClient noRoles = new GovernanceClient(null, new GovernanceConfig(GOV, ""));
         assertThat(noRoles.api("POST", "/api/gov/propose", "{\"action\":\"grantInitiator\",\"ek\":\"" + EK
                 + "\",\"service\":\"*\"}", true).body().getString("error")).contains("InitiatorRegistry");
+    }
+
+    static final String POLICY = "0x00000000000000000000000000000000000000d4";
+
+    @Test
+    @DisplayName("ServicePolicy 提案：編碼和 cast 一致、能還原成描述、參數錯誤在連鏈前擋下")
+    void policyCalls() throws Exception {
+        assertThat(GovernanceClient.selector(GovernanceClient.SET_SERVICES_SIG)).isEqualTo("0x3349dd3b");
+        assertThat(GovernanceClient.selector(GovernanceClient.REMOVE_SERVICE_SIG)).isEqualTo("0xf51acaea");
+        assertThat(GovernanceClient.selector(GovernanceClient.SET_RULE_SIG)).isEqualTo("0x03143ac0");
+        assertThat(GovernanceClient.selector(GovernanceClient.REVIEW_TIMEOUT_SIG)).isEqualTo("0x8044ea72");
+
+        GovernanceClient gov = new GovernanceClient(null, new GovernanceConfig(GOV, REG, POLICY));
+        GovernanceClient.Call one = gov.namedCall("setServiceLevel",
+                new org.json.JSONObject().put("services", new org.json.JSONObject().put("getFile", 1).put("NTP", 3)));
+        assertThat(one.target()).isEqualTo(POLICY);
+        // cast calldata "setServices(string[],uint8[])" "[NTP,getFile]" "[3,1]"（依名稱排序）
+        assertThat(one.data()).startsWith("0x3349dd3b");
+        assertThat(one.summary()).isEqualTo("set service level NTP → L3, getFile → L1");
+        assertThat(GovernanceClient.describeCall(one.data())).isEqualTo(one.summary());
+
+        GovernanceClient.Call single = gov.namedCall("setServiceLevel",
+                new org.json.JSONObject().put("service", "getModel").put("level", 2));
+        assertThat(GovernanceClient.describeCall(single.data())).isEqualTo("set service level getModel → L2");
+
+        GovernanceClient.Call rm = gov.namedCall("removeService", new org.json.JSONObject().put("service", "NTP"));
+        assertThat(GovernanceClient.describeCall(rm.data())).isEqualTo("unlist service NTP (treated as L3)");
+
+        GovernanceClient.Call rule = gov.namedCall("setLevelRule",
+                new org.json.JSONObject().put("level", 3).put("num", 3).put("den", 4).put("reviewers", 2));
+        assertThat(rule.summary()).isEqualTo("set L3 rule: floor(n×3/4)+1 signatures (4/5) + 2 operator approval(s)");
+        assertThat(GovernanceClient.describeCall(rule.data())).isEqualTo(rule.summary());
+
+        GovernanceClient.Call t = gov.namedCall("setReviewTimeout", new org.json.JSONObject().put("seconds", 1800));
+        assertThat(GovernanceClient.describeCall(t.data())).isEqualTo("set operator review timeout to 1800 s");
+
+        String[] bad = {
+            "{\"action\":\"setServiceLevel\",\"service\":\"getFile\",\"level\":4}",
+            "{\"action\":\"setServiceLevel\",\"service\":\"a b\",\"level\":1}",
+            "{\"action\":\"setServiceLevel\",\"service\":\"getFile\",\"level\":1.5}",
+            "{\"action\":\"setLevelRule\",\"level\":2,\"num\":3,\"den\":3,\"reviewers\":0}",
+            "{\"action\":\"setLevelRule\",\"level\":2,\"num\":2,\"den\":3}",
+            "{\"action\":\"setReviewTimeout\",\"seconds\":5}",
+        };
+        for (String b : bad) {
+            GovernanceClient.Reply r = gov.api("POST", "/api/gov/propose", b, true);
+            assertThat(r.status()).as(b).isEqualTo(409);
+        }
     }
 }
