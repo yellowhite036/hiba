@@ -112,6 +112,19 @@
         "Taker": "InitializeDeviceTaker"
       },
       "method": {}
+    },
+    "getData": {
+      "type": "java",
+      "input": ["dataSource"],
+      "resource": {
+        "dataSource": []
+      },
+      "build": {
+        "Distributor": "getDataDistributor",
+        "Executor": "getDataExecutor",
+        "Taker": "getDataTaker"
+      },
+      "method": {}
     }
   }
 }

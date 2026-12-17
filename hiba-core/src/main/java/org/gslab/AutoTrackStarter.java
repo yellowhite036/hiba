@@ -1,7 +1,6 @@
 package org.gslab;
 
 import java.io.File;
-import java.io.FileInputStream;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -16,6 +15,7 @@ import org.gslab.configuration.HibaServiceConfig;
 import org.gslab.configuration.MobileNetworkConfig;
 import org.gslab.configuration.ServiceConfiguration;
 import org.gslab.configuration.SystemConfigurationLoader;
+import org.gslab.datasource.DataSourceConfig;
 import org.gslab.errorHandling.FileCreateException;
 import org.gslab.sdns.HiBAHttpRequestServer;
 import org.gslab.sdns.HiBAInitial;
@@ -72,15 +72,15 @@ public class AutoTrackStarter {
         // load microService & system Service
         File serviceFile = new File("./service.json");
 
-        Map<String, Object> serviceTree = JsonFileUtil.ReadFile(serviceFile).toMap();
-        Map<String, Object> serviceMap = (Map<String, Object>) serviceTree.get("mService");
+        // 節點的 service.json 不會隨自動更新替換，jar 內建的服務（service-builtin.json）沒列在裡面時自動加上
+        JSONObject mergedServices = withBuiltinServices(JsonFileUtil.ReadFile(serviceFile).getJSONObject("mService"));
+        Map<String, Object> serviceMap = mergedServices.toMap();
         Map<String, Object> inputRuleMap = new HashMap<>();
         Map<String, Object> resourceMap = new HashMap<>();
         Map<String, Object> methodMap = new HashMap<>();
         App app = new App(hiBASdnNetwork);
 
-        JSONObject serviceConfig = new JSONObject(new JSONTokener(new FileInputStream(serviceFile)));
-        serviceConfig = serviceConfig.getJSONObject("mService");
+        JSONObject serviceConfig = mergedServices;
 
         logger.atInfo().log("Starting HiBA service");
         // 啟動HiBA微服務, 依照Json內的Distributor, Taker, Executor來動服務
@@ -119,6 +119,9 @@ public class AutoTrackStarter {
                         fileNameList.addAll(uniqueFileName);
                         resourceMap.put("fileName", fileNameList);
                     }
+
+                    // getData：這台機器上的外部資料來源（env.json 的 DataSources），以名稱公告給 broker
+                    resourceMap.put("dataSource", new ArrayList<>(DataSourceConfig.get().names()));
 
                     Map<String, Object> method = (Map<String, Object>) mServiceInfo.get("method");
 
@@ -287,6 +290,26 @@ public class AutoTrackStarter {
     /**
      * Initialize resource path from service configuration and check file protection status
      */
+    /** 把 jar 內建、但 service.json 沒有的服務加進去（service.json 已有的不覆蓋） */
+    static JSONObject withBuiltinServices(JSONObject fileServices) {
+        JSONObject merged = new JSONObject(fileServices.toMap());
+        try (java.io.InputStream in = AutoTrackStarter.class.getResourceAsStream("/service-builtin.json")) {
+            if (in == null) {
+                return merged;
+            }
+            JSONObject builtin = new JSONObject(new JSONTokener(in)).getJSONObject("mService");
+            for (String name : builtin.keySet()) {
+                if (!merged.has(name)) {
+                    merged.put(name, builtin.getJSONObject(name));
+                    logger.atInfo().log("Added built-in service {} (not in service.json)", name);
+                }
+            }
+        } catch (Exception e) {
+            logger.atWarn().setCause(e).log("Cannot read built-in services");
+        }
+        return merged;
+    }
+
     private static List<String> getAllFileNameInResourcePath(String resourcePath) {
         File resourceDir = new File(resourcePath);
         if (!resourceDir.exists() || !resourceDir.isDirectory()) {

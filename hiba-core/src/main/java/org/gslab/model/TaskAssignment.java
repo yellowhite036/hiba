@@ -329,8 +329,25 @@ public class TaskAssignment {
             assignment.setTree((Map<String, Object>) map.get("tree"));
         }
 
+        // 其他欄位（服務自己的參數，例如 getData 的 source、path）放進 taskSpecificData，toMap 時原樣帶回；
+        // 以前會被丟掉，執行節點就拿不到。授權憑證與發起憑據只給驗證用，不帶進執行器
+        for (Map.Entry<String, Object> e : map.entrySet()) {
+            if (!KNOWN_FIELDS.contains(e.getKey()) && !NOT_FOR_EXECUTOR.contains(e.getKey())) {
+                assignment.addTaskData(e.getKey(), e.getValue());
+            }
+        }
+
         return assignment;
     }
+
+    /** toMap 會寫出的欄位 */
+    static final java.util.Set<String> KNOWN_FIELDS = java.util.Set.of(
+            "requestId", "requestName", "serviceName", "nodeName", "tier", "brokerRoute", "quantity",
+            "distributeFinish", "transferFile", "receiveTargetPath", "sampleDirectory", "fileName", "roadType",
+            "recognitionCategory", "tree");
+
+    /** 授權憑證（AuthorizationCertificate.TASK_KEY）與發起憑據（InitiatorStamp.KEY） */
+    static final java.util.Set<String> NOT_FOR_EXECUTOR = java.util.Set.of("authorization", "initiator");
 
     @Override
     public String toString() {

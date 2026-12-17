@@ -1,0 +1,18 @@
+{
+  "//": "內建服務：節點的 service.json 沒有這些項目時自動加上（節點自動更新只換 jar，不會更新 service.json）",
+  "mService": {
+    "getData": {
+      "type": "java",
+      "input": ["dataSource"],
+      "resource": {
+        "dataSource": []
+      },
+      "build": {
+        "Distributor": "getDataDistributor",
+        "Executor": "getDataExecutor",
+        "Taker": "getDataTaker"
+      },
+      "method": {}
+    }
+  }
+}

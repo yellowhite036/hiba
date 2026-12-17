@@ -40,6 +40,7 @@ import org.gslab.status.NodeStatusHttp;
 import org.gslab.util.PathUtil;
 import org.gslab.util.StringUtil;
 import org.gslab.context.RequestContext;
+import org.gslab.datasource.DataRecord;
 import org.gslab.model.RequestId;
 import org.gslab.model.response.FileOperationResult;
 import org.gslab.model.response.ResponseAdapter;
@@ -802,6 +803,47 @@ public class HttpRequestHandler extends SimpleChannelInboundHandler<FullHttpRequ
                         : "No file was transferred (" + r.getTotalFiles() + " file(s) failed, see data.files)");
     }
 
+    /**
+     * getData 的回應：data 是讀到的內容（解壓後的 body、JSON 時另有 json、雜湊與是否吻合 verified、來源節點等），
+     * 不是檔案傳輸結果。
+     */
+    static UnifiedResponse<Map<String, Object>> dataResponse(
+            String requestName, RequestId requestId, String serviceName, Map<String, Object> result) {
+        Long executionTime = result == null ? null : ResponseAdapter.extractExecutionTime(result);
+        Map<String, Object> record = result == null ? null : DataRecord.find(result);
+        if (record != null && ResponseAdapter.isSuccess(result)) {
+            try {
+                return UnifiedResponse.<Map<String, Object>>success(requestName, requestId, serviceName)
+                        .data(DataRecord.toResponse(record))
+                        .executionTimeMs(executionTime)
+                        .build();
+            } catch (IOException | RuntimeException e) {
+                return UnifiedResponse.<Map<String, Object>>error(requestName, requestId, serviceName,
+                                new UnifiedError(UnifiedError.ErrorCode.INTERNAL_ERROR,
+                                        "Cannot decode the data returned by " + record.get("node") + ": " + e.getMessage()))
+                        .data(new HashMap<>())
+                        .executionTimeMs(executionTime)
+                        .build();
+            }
+        }
+        String why = result == null ? null : DataRecord.findError(result);
+        if (why == null && result != null && result.get("message") instanceof String m) {
+            why = m;
+        }
+        UnifiedError.ErrorCode code = why != null && why.contains("has no data source")
+                        || why != null && why.startsWith("No node in reach")
+                        || why != null && why.contains("no upstream broker")
+                ? UnifiedError.ErrorCode.RESOURCE_NOT_FOUND
+                : why != null && why.contains("Unauthorized")
+                        ? UnifiedError.ErrorCode.UNAUTHORIZED
+                        : UnifiedError.ErrorCode.INTERNAL_ERROR;
+        return UnifiedResponse.<Map<String, Object>>error(requestName, requestId, serviceName,
+                        new UnifiedError(code, why != null ? why : "No data returned"))
+                .data(new HashMap<>())
+                .executionTimeMs(executionTime)
+                .build();
+    }
+
     private void sendUnifiedResponse(
             ChannelHandlerContext ctx, Map<String, Object> requestMap, Map<String, Object> result) {
         String requestName = (String) requestMap.get("requestName");
@@ -819,6 +861,12 @@ public class HttpRequestHandler extends SimpleChannelInboundHandler<FullHttpRequ
 
         try {
             JSONObject response;
+
+            if ("getData".equals(serviceName)) {
+                sendJsonResponse(ctx, HttpResponseStatus.OK,
+                        new JSONObject(dataResponse(requestName, requestId, serviceName, result).toMap()).toString());
+                return;
+            }
 
             if (result != null && ResponseAdapter.isSuccess(result)) {
                 logger.atDebug()

@@ -17,8 +17,9 @@
 #   log  <節點> '<grep 字串>' [行數]  看 hiba.log 符合的訊息（附台灣時間），預設 10 行
 #   task <節點> getFile <檔名>     在該節點本機送任務（8092 只接受本機）
 #   task <節點> '<JSON>'           送任意任務
-#   deploy [--tests 類別,類別] [--check 字串]...
+#   deploy [--tests 類別,類別] [--check 字串]... [--test-only]
 #                                 打包本機原始碼 → 傳到 pi → 編譯與單元測試 → deploy_acct.sh → 等所有節點換版
+#                                 --test-only：只做到編譯與單元測試（不用 sudo、不換版）
 #   wait [秒數]                    等所有在線節點換成 pi 上的新版（預設最多 600 秒）
 #   admin <節點|EK|all> <操作> [key=value...]
 #                                 透過 HiBA 管理服務下指令（不用 SSH，NAT 後面的節點也送得到）。
@@ -39,11 +40,34 @@
 #   gov <節點> rebind <EK|節點> <新錢包> [說明]        提案改綁某台的投票錢包（DeviceWallets）
 #   gov <節點> unbind <EK|節點> [說明]                 提案解除某台的投票錢包
 #   gov <節點> raw <合約位址> <0x呼叫資料> [說明]       任意呼叫（例如把 InitiatorRegistry 交給新治理合約）
+#   gov <節點> level <服務>=<等級>[,<服務>=<等級>…] [說明]   提案改服務的風險等級（ServicePolicy，等級 0～3）
+#   gov <節點> unlist <服務> [說明]                    提案移除服務登記（之後當作 L3）
+#   gov <節點> rule <等級> <分子>/<分母> <核准人數> [說明]   提案改等級門檻：需要 floor(n×分子/分母)+1 個簽章
+#   gov <節點> review-timeout <秒> [說明]              提案改人工核准期限
 #                                 Validator 名單的提案要等 ValidatorRegistry 交給治理合約之後才能執行；
 #                                 提案前節點會先模擬，執行時會失敗的提案直接回報原因、不送出
 #   gov-ui <節點> [本機埠]          用網頁提案、投票：開一條 SSH 通道到該節點的 8092（預設本機埠 18092），
 #                                 瀏覽器開 http://localhost:<埠>/gov；按 Ctrl+C 關閉通道。
 #                                 不經通道直接開 http://<節點IP>:8092/gov 只能看、不能投票
+#   erp-ui [節點] [本機埠]          模擬 ERP 網頁（預設 205、本機埠 18190）：把 deploy/erp_sim 的程式送到該節點
+#                                 ~/erp_sim、在那裡啟動網頁服務（只聽 127.0.0.1:8190），開 SSH 通道，
+#                                 瀏覽器開 http://localhost:<埠>/；按 Ctrl+C 關閉通道並停止服務
+#   erp-lan [節點] [start|stop|status]  模擬 ERP 網頁改成區網直接開（預設 205、start）：在背景執行、聽所有網卡的 8190，
+#                                 瀏覽器開 http://<節點IP>:8190/；關掉視窗也繼續跑，erp-lan <節點> stop 才停（節點重開機後要再 start）。
+#                                 區網內任何人都能看資料、觸發讀取（以該節點的身分送 getFile）
+#   factory [節點|all|a,b] [start|stop|status|reset]   模擬工廠系統（和 HiBA 無關），一台一套、都用 8300 埠：
+#                                 141 ERP、205 WMS 倉儲、173 QMS 品質（辦公網路，瀏覽器直接開 http://<IP>:8300/）
+#                                 11 MES 製造執行、12 SCADA 機台監控（廠區網路，這台連不到，用 factory ui）
+#                                 程式在 deploy/erp_system、deploy/factory，背景執行，資料庫在節點的 ~/erp、~/factory；
+#                                 reset＝舊資料庫改名備份後用 seed 重建。節點重開機後要再 start
+#   factory ui <節點> [本機埠]       開 SSH 通道看該節點的系統（預設本機埠 18300＋節點號末兩碼，例：11 → 18311）
+#   erp [節點] [動作]               同 factory（預設 141 start）
+#   datasource [節點|all|a,b] [show|set|remove]
+#                                 getData 的資料來源設定（節點 env.json 的 DataSources，預設 show）。
+#                                 set＝依 factory 的分配寫入「系統名稱 → http://127.0.0.1:8300，可讀 /api/、/export/」，
+#                                 先備份成 env.json.bak.<時間>。HiBA 啟動時才讀，要等下次換版或重啟才生效
+#   data <節點> <來源> <路徑>        在該節點透過 HiBA 讀某個資料來源（getData），例：data 205 scada /api/view/machines
+#                                 加 --raw 印出完整 JSON 回應
 #
 # 例：
 #   bash deploy/hiba_ctl.sh run all 'uptime'
@@ -59,6 +83,10 @@
 #   bash deploy/hiba_ctl.sh gov 141,11 approve 0
 #   bash deploy/hiba_ctl.sh gov 173 suspend 12 "12 硬碟故障，暫停"
 #   bash deploy/hiba_ctl.sh gov-ui 141
+#   bash deploy/hiba_ctl.sh erp-ui
+#   bash deploy/hiba_ctl.sh erp-lan 205 start
+#   bash deploy/hiba_ctl.sh factory all start
+#   bash deploy/hiba_ctl.sh factory ui 12
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -262,11 +290,12 @@ EOF
 }
 
 cmd_deploy() {
-    local tests="$DEFAULT_TESTS" checks=()
+    local tests="$DEFAULT_TESTS" checks=() test_only=0
     while [ $# -gt 0 ]; do
         case "$1" in
             --tests) tests="$2"; shift 2 ;;
             --check) checks+=("$2"); shift 2 ;;
+            --test-only) test_only=1; shift ;;
             *) die "不認得的選項：$1" ;;
         esac
     done
@@ -296,6 +325,10 @@ cd ~/build/hiba-dev && rm -rf hiba && tar -xzf ~/hiba_dev_src.tar.gz
 cd hiba && mvn -q -pl hiba-core -am test -Dtest="$1" -Dsurefire.failIfNoSpecifiedTests=false
 echo "✔ 單元測試通過"
 EOF
+    if [ "$test_only" = 1 ]; then
+        echo "（--test-only：不部署、不換版）"
+        return 0
+    fi
 
     # deploy_acct.sh 要 sudo：用 -t 配終端機，才能在這個視窗輸入 pi 的 sudo 密碼
     hdr "4. pi：部署（會要求輸入 pi 的 sudo 密碼）"
@@ -434,10 +467,18 @@ for k, v in zip(a[0::2], a[1::2]):
         if v not in ("on", "off", "true", "false"):
             sys.exit("rep 要用 on 或 off")
         v = v in ("on", "true")
-    elif k == "n":
+    elif k in ("n", "level", "num", "den", "reviewers", "seconds"):
         if not v.isdigit():
-            sys.exit("N 要是非負整數")
+            sys.exit(f"{k} 要是非負整數：{v}")
         v = int(v)
+    elif k == "services":
+        out = {}
+        for pair in v.split(","):
+            name, sep, lv = pair.partition("=")
+            if not sep or not name.strip() or not lv.strip().isdigit():
+                sys.exit(f"要寫成 服務=等級（例如 getFile=1），不是「{pair}」")
+            out[name.strip()] = int(lv)
+        v = out
     d[k] = v
 print(json.dumps(d))' "$@"
 }
@@ -456,7 +497,7 @@ sys.exit(1)' "$a" || die "找不到節點「$a」的 EK（pi 的 /api/nodes）"
 }
 
 cmd_gov() {
-    [ $# -ge 1 ] || die "用法：gov <節點|all> [list | approve|reject|execute <編號> | grant|revoke|suspend|resume|domain|default-domain|rep|rep-above|rebind|unbind|raw …]（見檔頭說明）"
+    [ $# -ge 1 ] || die "用法：gov <節點|all> [list | approve|reject|execute <編號> | grant|revoke|suspend|resume|domain|default-domain|rep|rep-above|rebind|unbind|level|unlist|rule|review-timeout|raw …]（見檔頭說明）"
     local nodes="$1" op="${2:-list}" path method=GET body=""
     case "$op" in
         list) path=/api/gov ;;
@@ -497,6 +538,22 @@ cmd_gov() {
             [ $# -ge 3 ] || die "用法：gov <節點> rep-above <N> [說明]"
             body="$(gov_body action setRepresentativeAbove n "$3" description "${4:-}")" || exit 1
             path=/api/gov/propose; method=POST ;;
+        level)
+            [ $# -ge 3 ] || die "用法：gov <節點> level <服務>=<等級>[,<服務>=<等級>…] [說明]"
+            body="$(gov_body action setServiceLevel services "$3" description "${4:-}")" || exit 1
+            path=/api/gov/propose; method=POST ;;
+        unlist)
+            [ $# -ge 3 ] || die "用法：gov <節點> unlist <服務> [說明]"
+            body="$(gov_body action removeService service "$3" description "${4:-}")" || exit 1
+            path=/api/gov/propose; method=POST ;;
+        rule)
+            [ $# -ge 5 ] && [[ "$4" =~ ^[0-9]+/[0-9]+$ ]] || die "用法：gov <節點> rule <等級> <分子>/<分母> <核准人數> [說明]（例如 rule 2 2/3 0）"
+            body="$(gov_body action setLevelRule level "$3" num "${4%/*}" den "${4#*/}" reviewers "$5" description "${6:-}")" || exit 1
+            path=/api/gov/propose; method=POST ;;
+        review-timeout)
+            [ $# -ge 3 ] || die "用法：gov <節點> review-timeout <秒> [說明]"
+            body="$(gov_body action setReviewTimeout seconds "$3" description "${4:-}")" || exit 1
+            path=/api/gov/propose; method=POST ;;
         raw)
             [ $# -ge 4 ] || die "用法：gov <節點> raw <合約位址> <0x呼叫資料> [說明]"
             body="$(gov_body target "$3" data "$4" description "${5:-}")" || exit 1
@@ -530,6 +587,231 @@ cmd_gov_ui() {  # gov-ui <節點> [本機埠]：SSH 通道 → 這台的 /gov �
         || die "通道開不起來（埠 $port 被占用就換一個：gov-ui $n <埠>）"
 }
 
+cmd_erp_ui() {  # erp-ui [節點] [本機埠]：送 ERP 程式到節點、啟動網頁服務、開通道；Ctrl+C 一起關
+    local n="${1:-205}" port="${2:-18190}" rport=8190
+    [ -n "${N_TARGET[$n]:-}" ] && [ "$n" != pi ] || die "清單裡沒有節點「$n」（$CONF）"
+    [[ "$port" =~ ^[0-9]+$ ]] && [ "$port" -ge 1024 ] && [ "$port" -le 65535 ] || die "本機埠要是 1024–65535"
+    erp_push "$n"
+    local url="http://localhost:$port/"
+    echo "在 $n 啟動 ERP 網頁服務（127.0.0.1:$rport），開 SSH 通道：本機 127.0.0.1:$port → $n:$rport"
+    echo "瀏覽器開 $url ；按 Ctrl+C 關閉通道並停止服務"
+    if command -v cmd.exe >/dev/null 2>&1; then
+        (sleep 4; cmd.exe //c start "" "$url" >/dev/null 2>&1) &
+    fi
+    trap 'echo; echo "通道已關閉"; exit 0' INT
+    # -tt：遠端有 tty，通道一斷服務就收到 SIGHUP 結束；先停掉上次留下的同一個服務
+    # （比對要從 ^python3 開始：這行指令本身的 bash -c 也含有 erp_web.py，不能把自己也停掉）
+    on "$n" -tt -o ExitOnForwardFailure=yes -L "127.0.0.1:$port:127.0.0.1:$rport" -- \
+        "pkill -u \"\$(id -un)\" -f '^python3 erp_web.py' ; sleep 0.3; cd ~/erp_sim && exec python3 erp_web.py --port $rport" \
+        || die "通道開不起來（埠 $port 被占用就換一個：erp-ui $n <埠>）"
+}
+
+erp_push() {  # erp_push <節點>：把 deploy/erp_sim 的程式送到節點 ~/erp_sim
+    local n="$1" src="$REPO/deploy/erp_sim"
+    [ -f "$src/erp_web.py" ] && [ -f "$src/erp_web.html" ] && [ -f "$src/erp_sim.py" ] || die "找不到 $src 的 ERP 程式"
+    echo "送 ERP 程式到 $n:~/erp_sim"
+    tar -C "$src" -cf - erp_sim.py erp_web.py erp_web.html 2>/dev/null \
+        | on "$n" -- 'mkdir -p ~/erp_sim && tar -m -xf - -C ~/erp_sim' || die "送不過去"
+}
+
+cmd_erp_lan() {  # erp-lan [節點] [start|stop|status]：ERP 網頁在節點背景執行，區網直接開
+    local n="${1:-205}" act="${2:-start}" rport=8190
+    [ -n "${N_TARGET[$n]:-}" ] && [ "$n" != pi ] || die "清單裡沒有節點「$n」（$CONF）"
+    local host="${N_TARGET[$n]#*@}"
+    # 比對要從 ^python3 開始：這行指令本身的 bash -c 也含有 erp_web.py，不能把自己也停掉
+    local stop="pkill -u \"\$(id -un)\" -f '^python3 erp_web.py' && echo '已停止 ERP 網頁' || echo 'ERP 網頁本來就沒在跑'"
+    case "$act" in
+        start)
+            erp_push "$n"
+            # cd 要單獨一句：「cd … && setsid … &」會把整串放進背景子 shell，它握著 ssh 的輸出，ssh 就不會結束
+            on "$n" -- "{ $stop; } >/dev/null; sleep 0.5; cd ~/erp_sim || exit 1; \
+                setsid nohup python3 erp_web.py --bind 0.0.0.0 --port $rport >> erp_web.out 2>&1 < /dev/null & sleep 3; pgrep -u \"\$(id -un)\" -f '^python3 erp_web.py' >/dev/null \
+                && tail -n 1 ~/erp_sim/erp_web.out || { echo '✘ 沒有啟動起來：'; tail -n 15 ~/erp_sim/erp_web.out; exit 1; }" \
+                || die "$n 上的 ERP 網頁沒有啟動"
+            local url="http://$host:$rport/"
+            if curl -s -m 5 -o /dev/null "$url"; then
+                echo "✔ 從這台連得到：$url （關掉這個視窗也會繼續跑；停止：erp-lan $n stop）"
+                if command -v cmd.exe >/dev/null 2>&1; then cmd.exe //c start "" "$url" >/dev/null 2>&1; fi
+            else
+                echo "⚠ 服務在 $n 上跑起來了，但從這台連不到 $url ：$n 有防火牆的話要開 TCP $rport"
+                echo "  （這台到不了 $n 的網段時，改用 erp-ui $n 走 SSH 通道）"
+            fi
+            ;;
+        stop) on "$n" -- "$stop" ;;
+        status)
+            on "$n" -- "pgrep -u \"\$(id -un)\" -af '^python3 erp_web.py' || echo 'ERP 網頁沒在跑'; \
+                ss -ltn 2>/dev/null | grep ':$rport ' ; tail -n 3 ~/erp_sim/erp_web.out 2>/dev/null"
+            ;;
+        *) die "用法：erp-lan [節點] [start|stop|status]" ;;
+    esac
+}
+
+declare -A FACTORY_SYS=([141]=erp [205]=wms [173]=qms [11]=mes [12]=scada)
+FACTORY_ORDER=(141 205 173 11 12)
+FACTORY_PORT=8300
+
+cmd_factory() {  # factory [節點|all|a,b] [start|stop|status|reset] ／ factory ui <節點> [本機埠]
+    if [ "${1:-}" = ui ]; then shift; factory_ui "$@"; return; fi
+    local target="${1:-all}" act="${2:-status}" list n rc=0
+    case "$act" in start|stop|status|reset) ;; *) die "用法：factory [節點|all|a,b] [start|stop|status|reset]，或 factory ui <節點>" ;; esac
+    if [ "$target" = all ]; then list=("${FACTORY_ORDER[@]}"); else IFS=, read -ra list <<< "$target"; fi
+    for n in "${list[@]}"; do
+        [ -n "${FACTORY_SYS[$n]:-}" ] || die "節點「$n」沒有分配工廠系統（有：${FACTORY_ORDER[*]}）"
+    done
+    for n in "${list[@]}"; do
+        hdr "$n：${FACTORY_SYS[$n]^^}"
+        factory_one "$n" "${FACTORY_SYS[$n]}" "$act" "$([ ${#list[@]} -eq 1 ] && echo open)" || rc=1
+    done
+    return $rc
+}
+
+factory_one() {  # factory_one <節點> <系統> <動作> [open]
+    local n="$1" sys="$2" act="$3" open="${4:-}" rport=$FACTORY_PORT src dir files run log
+    if [ "$sys" = erp ]; then
+        src="$REPO/deploy/erp_system" dir='~/erp' files=(erp_server.py erp.html seed) run="python3 erp_server.py" log=erp_server.out
+    else
+        src="$REPO/deploy/factory" dir='~/factory' files=(simsys.py app.html "$sys.py" seed) run="python3 simsys.py $sys" log="$sys.out"
+    fi
+    # 停掉這台上所有模擬系統（一台一套，都用同一個埠）；比對從 ^python3 開始，不會停到這行指令自己的 bash -c
+    local pat="'^python3 (erp_server|simsys)\.py'"
+    local stop="pkill -u \"\$(id -un)\" -f $pat && echo '已停止' || echo '本來就沒在跑'"
+    case "$act" in
+        start|reset)
+            local f
+            for f in "${files[@]}"; do [ -e "$src/$f" ] || die "找不到 $src/$f"; done
+            tar -C "$src" -cf - "${files[@]}" 2>/dev/null \
+                | on "$n" -- "mkdir -p $dir && tar -m -xf - -C $dir" || { echo "✘ 送不過去"; return 1; }
+            local flag=""
+            [ "$act" = reset ] && flag="--reset"
+            # cd 要單獨一句：「cd … && setsid … &」會把整串放進背景子 shell，它握著 ssh 的輸出，ssh 就不會結束
+            on "$n" -- "{ $stop; } >/dev/null; sleep 0.5; cd $dir || exit 1; \
+                setsid nohup $run --port $rport $flag >> $log 2>&1 < /dev/null & sleep 2.5; \
+                pgrep -u \"\$(id -un)\" -f $pat >/dev/null && tail -n 2 $dir/$log \
+                || { echo '✘ 沒有啟動起來：'; tail -n 15 $dir/$log; exit 1; }" || return 1
+            local host="${N_TARGET[$n]#*@}"
+            if [ -n "${N_JUMP[$n]:-}" ] || [ "$host" = localhost ]; then
+                echo "  廠區網路，這台直接連不到；看網頁：bash deploy/hiba_ctl.sh factory ui $n"
+            elif curl -s -m 5 -o /dev/null "http://$host:$rport/"; then
+                echo "  ✔ http://$host:$rport/"
+                if [ -n "$open" ] && command -v cmd.exe >/dev/null 2>&1; then cmd.exe //c start "" "http://$host:$rport/" >/dev/null 2>&1; fi
+            else
+                echo "  ⚠ 從這台連不到 http://$host:$rport/（$n 有防火牆的話要開 TCP $rport）"
+            fi
+            ;;
+        stop) on "$n" -- "$stop" ;;
+        status)
+            on "$n" -- "pgrep -u \"\$(id -un)\" -af $pat || echo '沒在跑'; ss -ltn 2>/dev/null | grep -q ':$rport ' && echo '埠 $rport 在聽'; \
+                ls -l $dir/*.db 2>/dev/null | awk '{print \$5, \$NF}'; tail -n 2 $dir/$log 2>/dev/null"
+            ;;
+    esac
+}
+
+cmd_datasource() {  # datasource [節點|all|a,b] [show|set|remove]
+    local target="${1:-all}" act="${2:-show}" list n
+    case "$act" in show|set|remove) ;; *) die "用法：datasource [節點|all|a,b] [show|set|remove]" ;; esac
+    if [ "$target" = all ]; then list=("${FACTORY_ORDER[@]}"); else IFS=, read -ra list <<< "$target"; fi
+    for n in "${list[@]}"; do
+        [ -n "${FACTORY_SYS[$n]:-}" ] || die "節點「$n」沒有分配工廠系統（有：${FACTORY_ORDER[*]}）"
+    done
+    for n in "${list[@]}"; do
+        hdr "$n：${FACTORY_SYS[$n]}"
+        # 改 env.json：先備份、寫到暫存檔再換名（權限維持 600），其他欄位與順序不動
+        on "$n" -- python3 - "$act" "${FACTORY_SYS[$n]}" "$FACTORY_PORT" <<'EOF' || return 1
+import json, os, sys, time, shutil
+act, name, port = sys.argv[1], sys.argv[2], sys.argv[3]
+path = os.path.expanduser("~/HiBA/env.json")
+with open(path, encoding="utf-8") as f:
+    env = json.load(f)
+cur = env.get("DataSources")
+if act == "show":
+    print(json.dumps(cur, ensure_ascii=False, indent=2) if cur else "（沒有設定 DataSources）")
+    sys.exit(0)
+new = dict(cur or {})
+if act == "set":
+    new[name] = {"type": "http", "url": "http://127.0.0.1:" + port, "allow": ["/api/", "/export/"]}
+else:
+    new.pop(name, None)
+if new == (cur or {}):
+    print("沒有變更：", json.dumps(cur, ensure_ascii=False))
+    sys.exit(0)
+bak = path + ".bak." + time.strftime("%Y%m%d-%H%M%S")
+shutil.copy2(path, bak)
+if new:
+    env["DataSources"] = new
+else:
+    env.pop("DataSources", None)
+tmp = path + ".tmp"
+with open(tmp, "w", encoding="utf-8") as f:
+    json.dump(env, f, ensure_ascii=False, indent=4)
+    f.write("\n")
+os.chmod(tmp, 0o600)
+os.replace(tmp, path)
+print("已更新（備份 %s）：" % os.path.basename(bak), json.dumps(new, ensure_ascii=False))
+print("HiBA 啟動時才讀這個設定：下次換版或重啟後生效")
+EOF
+    done
+}
+
+cmd_data() {  # data <節點> <來源> <路徑> [--raw]
+    [ $# -ge 3 ] || die "用法：data <節點> <來源> <路徑> [--raw]，例：data 205 scada /api/view/machines"
+    local node="$1" src="$2" path="$3" raw="${4:-}"
+    local json
+    # MSYS_NO_PATHCONV：Git Bash 會把 /api/... 這種參數當成路徑改成 C:/Program Files/Git/api/...
+    json=$(MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' python -c 'import json,sys; print(json.dumps({"serviceName":"getData","requestName":"getData","source":sys.argv[1],"path":sys.argv[2]}))' "$src" "$path") \
+        || die "組不出請求"
+    local out t0 t1
+    t0=$(date +%s%3N)
+    out=$(printf '%s' "$json" | on "$node" -- \
+        'curl -s -m 90 -X POST http://localhost:8092/ -H "Content-Type: application/json" --data-binary @-') \
+        || die "送不到 $node 的 HiBA"
+    t1=$(date +%s%3N)
+    if [ "$raw" = --raw ]; then printf '%s\n' "$out"; return 0; fi
+    printf '%s' "$out" | ROUNDTRIP_MS=$((t1 - t0)) PYTHONIOENCODING=utf-8 python -c '
+import json, os, sys
+try:
+    r = json.load(sys.stdin)
+except Exception:
+    print("✘ 回應不是 JSON"); sys.exit(1)
+if not r.get("success"):
+    e = r.get("error") or {}
+    print("✘ 讀取失敗：", e.get("message") if isinstance(e, dict) else e)
+    print("  requestId", r.get("requestId")); sys.exit(1)
+d = r.get("data") or {}
+print("✔ 從 %s 讀到 %s%s：HTTP %s，%s bytes，雜湊 %s… %s" % (
+    d.get("node"), d.get("source"), d.get("path"), d.get("status"), d.get("bytes"),
+    str(d.get("sha256"))[:12], "吻合" if d.get("verified") else "✘ 不吻合"))
+print("  來源系統回應 %s ms；含 SSH 的往返 %s ms" % (d.get("elapsedMs"), os.environ.get("ROUNDTRIP_MS")))
+print("  requestId", r.get("requestId"))
+body = d.get("json")
+if isinstance(body, list):
+    print("  內容：%d 筆" % len(body))
+    for row in body[:5]:
+        print("   ", json.dumps(row, ensure_ascii=False)[:160])
+    if len(body) > 5: print("    …")
+elif isinstance(body, dict):
+    print("  內容：", json.dumps(body, ensure_ascii=False)[:600])
+else:
+    print("  內容：", str(d.get("body"))[:600])
+'
+}
+
+factory_ui() {  # factory ui <節點> [本機埠]：SSH 通道看該節點的工廠系統（廠區網路的 11、12 只能這樣看）
+    [ $# -ge 1 ] || die "用法：factory ui <節點> [本機埠]"
+    local n="$1"
+    [ -n "${FACTORY_SYS[$n]:-}" ] || die "節點「$n」沒有分配工廠系統（有：${FACTORY_ORDER[*]}）"
+    local port="${2:-$((18300 + 10#$n % 100))}"
+    [[ "$port" =~ ^[0-9]+$ ]] && [ "$port" -ge 1024 ] && [ "$port" -le 65535 ] || die "本機埠要是 1024–65535"
+    local url="http://localhost:$port/"
+    echo "開啟 SSH 通道：本機 127.0.0.1:$port → $n（${FACTORY_SYS[$n]^^}）的 8300"
+    echo "瀏覽器開 $url ；按 Ctrl+C 關閉通道（系統本身繼續在 $n 上跑）"
+    if command -v cmd.exe >/dev/null 2>&1; then
+        (sleep 3; cmd.exe //c start "" "$url" >/dev/null 2>&1) &
+    fi
+    trap 'echo; echo "通道已關閉"; exit 0' INT
+    on "$n" -N -o ExitOnForwardFailure=yes -L "127.0.0.1:$port:127.0.0.1:$FACTORY_PORT" -- \
+        || die "通道開不起來（埠 $port 被占用就換一個：factory ui $n <埠>；或 $n 上的系統沒在跑：factory $n start）"
+}
+
 # ---------------------------------------------------------------------------
 sub="${1:-}"; shift || true
 case "$sub" in
@@ -546,6 +828,12 @@ case "$sub" in
     admin) cmd_admin "$@" ;;
     gov) cmd_gov "$@" ;;
     gov-ui) cmd_gov_ui "$@" ;;
+    erp-ui) cmd_erp_ui "$@" ;;
+    erp-lan) cmd_erp_lan "$@" ;;
+    factory) cmd_factory "$@" ;;
+    datasource) cmd_datasource "$@" ;;
+    data) cmd_data "$@" ;;
+    erp) cmd_factory "${1:-141}" "${2:-start}" ;;
     ""|-h|--help|help) sed -n '2,/^set /{/^set /!p}' "$0" ;;
     *) die "不認得的指令：$sub（bash $0 help 看說明）" ;;
 esac
