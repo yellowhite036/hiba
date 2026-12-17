@@ -18,7 +18,8 @@ class GetDataDistributorTest {
 
     static final DataSourceConfig NONE = DataSourceConfig.empty();
     static final DataSourceConfig HAS_QMS = DataSourceConfig.parse(
-            new JSONObject("{\"DataSources\":{\"qms\":{\"url\":\"http://127.0.0.1:8300\"}}}"));
+            new JSONObject("{\"DataSources\":{\"qms\":{\"url\":\"http://127.0.0.1:8300\","
+                    + "\"queries\":{\"machines\":{\"path\":\"/api/view/machines\"}}}}}"));
 
     static getDataDistributor distributor(DataSourceConfig local, String source) {
         getDataDistributor d = new getDataDistributor(local);
@@ -28,31 +29,37 @@ class GetDataDistributorTest {
         w.put("serviceName", "getData");
         w.put("nodeName", "NewNode-205");
         w.put("source", source);
-        w.put("path", "/api/view/machines");
+        w.put("query", "machines");
+        w.put("params", "{\"line\":\"A\"}");
         d.setWorkInformation(w);
         return d;
     }
 
+    /** 資源公告：每個來源都有 machines 查詢（「來源/查詢」） */
     static Map<String, Object> res(String... sources) {
-        return new HashMap<>(Map.of("dataSource", List.of(sources)));
+        return new HashMap<>(Map.of("dataSource", java.util.Arrays.stream(sources).map(s -> s + "/machines").toList()));
     }
 
     @Test
-    @DisplayName("只派給第一台有這個來源的節點，不派給請求節點，source/path 帶在任務裡")
+    @DisplayName("只派給第一台有這個「來源/查詢」的節點，不派給請求節點，source/query/params 帶在任務裡")
     void assignsOneNode() {
         getDataDistributor d = distributor(NONE, "scada");
         assertThat(d.mappingTask("NewNode-205", res("scada"), null, Map.of())).isNull(); // 請求節點自己
         assertThat(d.mappingTask("NewNode-141", res("erp"), null, Map.of())).isNull();
+        assertThat(d.mappingTask("NewNode-173", new HashMap<>(Map.of("dataSource", List.of("scada/other"))), null, Map.of()))
+                .isNull(); // 有這個來源、但沒有這個查詢
         TaskAssignment a = d.mappingTask("NewNode-11", res("mes", "scada"), null, Map.of()); // 下層 broker（含 12）
         assertThat(a).isNotNull();
         assertThat(a.getNodeName()).isEqualTo("NewNode-11");
         Map<String, Object> m = a.toMap();
-        assertThat(m).containsEntry("source", "scada").containsEntry("path", "/api/view/machines");
+        assertThat(m).containsEntry("source", "scada").containsEntry("query", "machines")
+                .containsEntry("params", "{\"line\":\"A\"}");
         assertThat(d.mappingTask("NewNode-12", res("scada"), null, Map.of())).isNull(); // 已派出
         assertThat(d.mappingLocalTask(Map.of(), Map.of())).isNull();
 
-        // 任務經過 TaskStartMessage → 執行節點的 TaskAssignment.fromMap 後，source/path 還在
-        assertThat(TaskAssignment.fromMap(m).toMap()).containsEntry("source", "scada").containsEntry("path", "/api/view/machines");
+        // 任務經過 TaskStartMessage → 執行節點的 TaskAssignment.fromMap 後，source/query/params 還在
+        assertThat(TaskAssignment.fromMap(m).toMap()).containsEntry("source", "scada").containsEntry("query", "machines")
+                .containsEntry("params", "{\"line\":\"A\"}");
     }
 
     @Test
@@ -94,7 +101,7 @@ class GetDataDistributorTest {
         // 中間 broker 轉送上層的結果：上層結果放在 workInformation（沒有 merge），要原樣帶下去
         getDataDistributor relay = new getDataDistributor(NONE);
         relay.setWorkInformation(new HashMap<>(Map.of("requestId", RequestId.generate(), "source", "erp",
-                "path", "/api/summary", "success", true, "data", rec)));
+                "query", "summary", "success", true, "data", rec)));
         Map<String, Object> relayed = relay.getResult(null, null, null);
         assertThat(relayed).containsEntry("success", true);
         assertThat(DataRecord.find(relayed)).isSameAs(rec);
@@ -106,6 +113,6 @@ class GetDataDistributorTest {
 
         getDataDistributor nobody = distributor(NONE, "plm");
         assertThat(nobody.getResult(null, null, null).get("errorMessage").toString())
-                .contains("No node in reach provides data source plm");
+                .contains("No node in reach provides data source plm with query machines");
     }
 }

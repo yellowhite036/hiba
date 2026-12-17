@@ -16,8 +16,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * getData：把讀取任務派給擁有該資料來源的節點（只派一台）。broker 自己就有這個來源時在本機讀；
- * 來源在下層 broker 底下時派給那台下層 broker，由它再往下派。結果原路帶回請求節點。
+ * getData：把具名查詢派給擁有該「來源/查詢」的節點（只派一台）。broker 自己就有時在本機讀；
+ * 在下層 broker 底下時派給那台下層 broker，由它再往下派。結果原路帶回請求節點。
  */
 public class getDataDistributor extends Distributor {
 
@@ -58,25 +58,27 @@ public class getDataDistributor extends Distributor {
     public TaskAssignment mappingTask(
             String nodeName, Map<String, Object> resource, Channel networkChannel, Map<String, Object> resourceInThisTier) {
         String source = param("source");
-        if (source == null || assigned || local().has(source)) {
+        String query = param("query");
+        if (source == null || query == null || assigned || local().hasQuery(source, query)) {
             return null; // 沒指定、已派出，或 broker 自己有（由 mappingLocalTask 在本機讀）
         }
-        if (nodeName.equals(param("nodeName")) || !getDataTaker.hasSource(resource, source)) {
+        if (nodeName.equals(param("nodeName")) || !getDataTaker.hasQuery(resource, source, query)) {
             return null;
         }
         assigned = true;
-        logger.atInfo().log("[getData] {}{} assigned to {}", source, param("path"), nodeName);
+        logger.atInfo().log("[getData] {}/{} assigned to {}", source, query, nodeName);
         return assignment(nodeName, source);
     }
 
     @Override
     public TaskAssignment mappingLocalTask(Map<String, Object> localResource, Map<String, Object> resourceInThisTier) {
         String source = param("source");
-        if (source == null || assigned || !local().has(source)) {
+        String query = param("query");
+        if (source == null || query == null || assigned || !local().hasQuery(source, query)) {
             return null;
         }
         assigned = true;
-        logger.atInfo().log("[getData] {}{} read on this broker", source, param("path"));
+        logger.atInfo().log("[getData] {}/{} read on this broker", source, query);
         return assignment("localhost", source);
     }
 
@@ -90,7 +92,10 @@ public class getDataDistributor extends Distributor {
         a.setNodeName(nodeName);
         a.setDistributeFinish(false);
         a.addTaskData("source", source);
-        a.addTaskData("path", param("path"));
+        a.addTaskData("query", param("query"));
+        if (param("params") != null) {
+            a.addTaskData("params", param("params"));
+        }
         return a;
     }
 
@@ -128,7 +133,7 @@ public class getDataDistributor extends Distributor {
             inner.put("requestTimeStamp", req.getRequestTimeStamp());
         }
         inner.put("source", param("source"));
-        inner.put("path", param("path"));
+        inner.put("query", param("query"));
 
         // 這台只是把上層 broker 的結果轉給下面的請求者時（handleBrokerRouteAndFinish），上層的結果放在 workInformation，
         // 沒有經過 merge：要從那裡取，不能當成「沒有節點有這個來源」
@@ -158,7 +163,7 @@ public class getDataDistributor extends Distributor {
             out.put("success", true);
         } else {
             String msg = errors.length() > 0 ? errors.toString()
-                    : "No node in reach provides data source " + param("source");
+                    : "No node in reach provides data source " + param("source") + " with query " + param("query");
             inner.put("success", false);
             inner.put("state", false);
             inner.put("errorMessage", msg);

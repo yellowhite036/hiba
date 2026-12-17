@@ -19,9 +19,9 @@ import org.json.JSONTokener;
 /**
  * getData 一次讀取的紀錄：在資料來源節點產生，沿 HiBA 連線送回請求節點。
  *
- * <p>內容用 gzip 壓縮成 {@code bodyGzip}（byte[]）傳送：節點間每則訊息上限 30 KB（HiBAFrameDecoder），
- * 壓縮後超過 {@link #MAX_TRANSFER_BYTES} 就不傳，請求端應改用篩選／分頁。{@code sha256} 是原始內容的雜湊，
- * 請求節點解壓後會重算比對（{@code verified}）。
+ * <p>內容是依具名查詢整理過的結果，用 gzip 壓縮成 {@code bodyGzip}（byte[]）傳送：節點間每則訊息上限 30 KB（HiBAFrameDecoder），
+ * 壓縮後超過 {@link #MAX_TRANSFER_BYTES} 就不傳，請求端應改用篩選／分頁。{@code sha256} 是送回內容的雜湊，
+ * 請求節點解壓後會重算比對（{@code verified}）；{@code sourceSha256} 是來源系統原始回應的雜湊（稽核用）。
  */
 public final class DataRecord {
 
@@ -37,24 +37,39 @@ public final class DataRecord {
         }
     }
 
-    public static Map<String, Object> of(String source, String path, String node, HttpDataConnector.Fetch f)
-            throws IOException {
-        byte[] gz = gzip(f.body());
+    /**
+     * @param params 請求帶來的參數（JSON 文字，稽核用；可為 null）
+     * @param raw 來源系統的原始回應
+     * @param shaped 依查詢整理後的內容（送回去的就是這個）
+     */
+    public static Map<String, Object> of(String source, QueryDef q, String params, String node,
+            HttpDataConnector.Fetch raw, ResultShaper.Shaped shaped) throws IOException {
+        byte[] gz = gzip(shaped.body());
         if (gz.length > MAX_TRANSFER_BYTES) {
-            throw new TooLargeToTransferException("result of " + source + path + " is " + f.body().length
+            throw new TooLargeToTransferException("result of " + source + "/" + q.name() + " is " + shaped.body().length
                     + " bytes (" + gz.length + " compressed), over the " + MAX_TRANSFER_BYTES
-                    + "-byte transfer limit; narrow it with a filter or paging");
+                    + "-byte transfer limit; narrow it with parameters");
         }
         Map<String, Object> r = new HashMap<>();
         r.put("source", source);
-        r.put("path", path);
+        r.put("query", q.name());
+        if (params != null) {
+            r.put("params", params);
+        }
+        if (q.returns() != null) {
+            r.put("returns", q.returns());
+        }
+        if (shaped.rows() != null) {
+            r.put("rows", shaped.rows());
+        }
         r.put("node", node);
-        r.put("status", f.status());
-        r.put("contentType", f.contentType());
-        r.put("bytes", f.body().length);
-        r.put("sha256", f.sha256());
+        r.put("status", raw.status());
+        r.put("contentType", shaped.contentType());
+        r.put("bytes", shaped.body().length);
+        r.put("sha256", sha256Hex(shaped.body()));
+        r.put("sourceSha256", raw.sha256());
         r.put("fetchedAt", new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSXXX").format(new Date()));
-        r.put("elapsedMs", f.elapsedMs());
+        r.put("elapsedMs", raw.elapsedMs());
         r.put("bodyGzip", gz);
         return r;
     }
@@ -92,8 +107,8 @@ public final class DataRecord {
      */
     public static Map<String, Object> toResponse(Map<String, Object> record) throws IOException {
         Map<String, Object> out = new LinkedHashMap<>();
-        for (String k : new String[] {"source", "path", "node", "status", "contentType", "bytes", "sha256",
-                "fetchedAt", "elapsedMs"}) {
+        for (String k : new String[] {"source", "query", "params", "returns", "rows", "node", "status", "contentType",
+                "bytes", "sha256", "sourceSha256", "fetchedAt", "elapsedMs"}) {
             if (record.containsKey(k)) {
                 out.put(k, record.get(k));
             }

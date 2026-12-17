@@ -65,12 +65,14 @@
 #   overview [節點] [start|stop|status]   工廠資料總覽（預設 205、start）：把 deploy/factory_view 送到 ~/factory_view，
 #                                 背景執行、聽 8310；每 60 秒經 HiBA getData 讀五套系統，串起訂單 → 工單 → 檢驗 → 揀貨 → 出貨，
 #                                 標出跨系統對不上的地方。瀏覽器開 http://<節點IP>:8310/；讀取紀錄在 ~/factory_view/overview_audit.log
-#   datasource [節點|all|a,b] [show|set|remove]
+#   datasource [節點|all|a,b] [show|set|remove] [設定目錄]
 #                                 getData 的資料來源設定（節點 env.json 的 DataSources，預設 show）。
-#                                 set＝依 factory 的分配寫入「系統名稱 → http://127.0.0.1:8300，可讀 /api/、/export/」，
-#                                 先備份成 env.json.bak.<時間>。HiBA 啟動時才讀，要等下次換版或重啟才生效
-#   data <節點> <來源> <路徑>        在該節點透過 HiBA 讀某個資料來源（getData），例：data 205 scada /api/view/machines
-#                                 加 --raw 印出完整 JSON 回應
+#                                 set＝把 <設定目錄>/<系統名稱>.json（來源設定：type、url、queries）寫成該台的來源，
+#                                 預設目錄 deploy/factory/datasources（模擬工廠的具名查詢）；先備份成 env.json.bak.<時間>。
+#                                 HiBA 啟動時才讀，要等下次換版或重啟才生效
+#   data <節點> <來源> <查詢> [名稱=值...] [--raw]
+#                                 在該節點透過 HiBA 執行某個來源的具名查詢（getData），
+#                                 例：data 205 scada machines、data 205 erp order orderId=SO-202612-025；--raw 印出完整 JSON
 #
 # 例：
 #   bash deploy/hiba_ctl.sh run all 'uptime'
@@ -739,19 +741,25 @@ cmd_overview() {  # overview [節點] [start|stop|status]
     esac
 }
 
-cmd_datasource() {  # datasource [節點|all|a,b] [show|set|remove]
-    local target="${1:-all}" act="${2:-show}" list n
-    case "$act" in show|set|remove) ;; *) die "用法：datasource [節點|all|a,b] [show|set|remove]" ;; esac
+cmd_datasource() {  # datasource [節點|all|a,b] [show|set|remove] [設定目錄]
+    local target="${1:-all}" act="${2:-show}" dir="${3:-$REPO/deploy/factory/datasources}" list n conf
+    case "$act" in show|set|remove) ;; *) die "用法：datasource [節點|all|a,b] [show|set|remove] [設定目錄]" ;; esac
     if [ "$target" = all ]; then list=("${FACTORY_ORDER[@]}"); else IFS=, read -ra list <<< "$target"; fi
     for n in "${list[@]}"; do
         [ -n "${FACTORY_SYS[$n]:-}" ] || die "節點「$n」沒有分配工廠系統（有：${FACTORY_ORDER[*]}）"
     done
     for n in "${list[@]}"; do
         hdr "$n：${FACTORY_SYS[$n]}"
+        conf="-"
+        if [ "$act" = set ]; then
+            [ -f "$dir/${FACTORY_SYS[$n]}.json" ] || die "找不到 $dir/${FACTORY_SYS[$n]}.json"
+            conf=$(python -c 'import json,sys,base64; print(base64.b64encode(json.dumps(json.load(open(sys.argv[1],encoding="utf-8")),ensure_ascii=False).encode()).decode())' \
+                "$dir/${FACTORY_SYS[$n]}.json") || die "$dir/${FACTORY_SYS[$n]}.json 不是合法的 JSON"
+        fi
         # 改 env.json：先備份、寫到暫存檔再換名（權限維持 600），其他欄位與順序不動
-        on "$n" -- python3 - "$act" "${FACTORY_SYS[$n]}" "$FACTORY_PORT" <<'EOF' || return 1
-import json, os, sys, time, shutil
-act, name, port = sys.argv[1], sys.argv[2], sys.argv[3]
+        on "$n" -- python3 - "$act" "${FACTORY_SYS[$n]}" "$conf" <<'EOF' || return 1
+import base64, json, os, sys, time, shutil
+act, name, conf = sys.argv[1], sys.argv[2], sys.argv[3]
 path = os.path.expanduser("~/HiBA/env.json")
 with open(path, encoding="utf-8") as f:
     env = json.load(f)
@@ -761,7 +769,7 @@ if act == "show":
     sys.exit(0)
 new = dict(cur or {})
 if act == "set":
-    new[name] = {"type": "http", "url": "http://127.0.0.1:" + port, "allow": ["/api/", "/export/"]}
+    new[name] = json.loads(base64.b64decode(conf).decode())
 else:
     new.pop(name, None)
 if new == (cur or {}):
@@ -779,19 +787,36 @@ with open(tmp, "w", encoding="utf-8") as f:
     f.write("\n")
 os.chmod(tmp, 0o600)
 os.replace(tmp, path)
-print("已更新（備份 %s）：" % os.path.basename(bak), json.dumps(new, ensure_ascii=False))
+print("已更新（備份 %s）：" % os.path.basename(bak),
+      ", ".join("%s → %s" % (k, list((v or {}).get("queries", {}))) for k, v in new.items()))
 print("HiBA 啟動時才讀這個設定：下次換版或重啟後生效")
 EOF
     done
 }
 
-cmd_data() {  # data <節點> <來源> <路徑> [--raw]
-    [ $# -ge 3 ] || die "用法：data <節點> <來源> <路徑> [--raw]，例：data 205 scada /api/view/machines"
-    local node="$1" src="$2" path="$3" raw="${4:-}"
+cmd_data() {  # data <節點> <來源> <查詢> [名稱=值...] [--raw]
+    [ $# -ge 3 ] || die "用法：data <節點> <來源> <查詢> [名稱=值...] [--raw]，例：data 205 scada machines"
+    local node="$1" src="$2" query="$3" raw="" a
+    shift 3
+    local kv=()
+    for a in "$@"; do
+        if [ "$a" = --raw ]; then raw=--raw; else kv+=("$a"); fi
+    done
     local json
-    # MSYS_NO_PATHCONV：Git Bash 會把 /api/... 這種參數當成路徑改成 C:/Program Files/Git/api/...
-    json=$(MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' python -c 'import json,sys; print(json.dumps({"serviceName":"getData","requestName":"getData","source":sys.argv[1],"path":sys.argv[2]}))' "$src" "$path") \
-        || die "組不出請求"
+    # MSYS_NO_PATHCONV：Git Bash 會把 /xxx 這種參數當成路徑改成 C:/Program Files/Git/xxx
+    json=$(MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' python -c '
+import json, sys
+src, q, kv = sys.argv[1], sys.argv[2], sys.argv[3:]
+params = {}
+for a in kv:
+    if "=" not in a:
+        sys.exit("參數要寫成 名稱=值：" + a)
+    k, v = a.split("=", 1)
+    params[k] = v
+req = {"serviceName": "getData", "requestName": "getData", "source": src, "query": q}
+if params:
+    req["params"] = params
+print(json.dumps(req, ensure_ascii=False))' "$src" "$query" "${kv[@]}") || die "組不出請求"
     local out t0 t1
     t0=$(date +%s%3N)
     out=$(printf '%s' "$json" | on "$node" -- \
@@ -810,8 +835,9 @@ if not r.get("success"):
     print("✘ 讀取失敗：", e.get("message") if isinstance(e, dict) else e)
     print("  requestId", r.get("requestId")); sys.exit(1)
 d = r.get("data") or {}
-print("✔ 從 %s 讀到 %s%s：HTTP %s，%s bytes，雜湊 %s… %s" % (
-    d.get("node"), d.get("source"), d.get("path"), d.get("status"), d.get("bytes"),
+print("✔ 從 %s 讀到 %s/%s%s：HTTP %s，%s bytes%s，雜湊 %s… %s" % (
+    d.get("node"), d.get("source"), d.get("query"), " " + d["params"] if d.get("params") else "",
+    d.get("status"), d.get("bytes"), "，%s 筆" % d["rows"] if d.get("rows") is not None else "",
     str(d.get("sha256"))[:12], "吻合" if d.get("verified") else "✘ 不吻合"))
 print("  來源系統回應 %s ms；含 SSH 的往返 %s ms" % (d.get("elapsedMs"), os.environ.get("ROUNDTRIP_MS")))
 print("  requestId", r.get("requestId"))

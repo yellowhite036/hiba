@@ -8,57 +8,80 @@ import org.junit.jupiter.api.Test;
 
 class DataSourceConfigTest {
 
+    static final String Q = "\"queries\":{\"items.all\":{\"path\":\"/api/items\"}}";
+
     private static DataSourceConfig parse(String dataSources) {
         return DataSourceConfig.parse(new JSONObject("{\"DataSources\":" + dataSources + "}"));
     }
 
     @Test
-    @DisplayName("合法設定：預設值、網址結尾的 / 去掉、註解欄位略過")
+    @DisplayName("合法設定：預設值、網址結尾的 / 去掉、註解欄位略過、查詢名稱")
     void validAndDefaults() {
         DataSourceConfig c = parse("{\"//\":\"x\","
-                + "\"erp\":{\"url\":\"http://127.0.0.1:8300/\",\"allow\":[\"/api/\",\"/export/\"]},"
-                + "\"scada\":{\"type\":\"HTTP\",\"url\":\"http://localhost:8300\",\"timeoutMs\":5,\"maxBytes\":999999999}}");
-        assertThat(c.names()).containsExactly("erp", "scada");
-        DataSourceConfig.Source erp = c.source("erp").orElseThrow();
-        assertThat(erp.baseUrl().toString()).isEqualTo("http://127.0.0.1:8300");
-        assertThat(erp.allow()).containsExactly("/api/", "/export/");
-        assertThat(erp.timeoutMs()).isEqualTo(DataSourceConfig.DEFAULT_TIMEOUT_MS);
-        DataSourceConfig.Source scada = c.source("scada").orElseThrow();
-        assertThat(scada.allow()).containsExactly("/api/");
-        assertThat(scada.timeoutMs()).isEqualTo(1_000); // 夾在 1–60 秒
-        assertThat(scada.maxBytes()).isEqualTo(16 * 1024 * 1024);
-        assertThat(c.has("erp")).isTrue();
-        assertThat(c.has("wms")).isFalse();
+                + "\"a\":{\"url\":\"http://127.0.0.1:8300/\"," + Q + "},"
+                + "\"b\":{\"type\":\"HTTP\",\"url\":\"http://localhost:8300\",\"timeoutMs\":5,\"maxBytes\":999999999,"
+                + "\"queries\":{\"//\":\"c\",\"x\":{\"path\":\"/x\"},\"y\":{\"path\":\"/y\",\"disabled\":true}}}}");
+        assertThat(c.names()).containsExactly("a", "b");
+        DataSourceConfig.Source a = c.source("a").orElseThrow();
+        assertThat(a.baseUrl().toString()).isEqualTo("http://127.0.0.1:8300");
+        assertThat(a.queries()).containsOnlyKeys("items.all");
+        assertThat(a.timeoutMs()).isEqualTo(DataSourceConfig.DEFAULT_TIMEOUT_MS);
+        DataSourceConfig.Source b = c.source("b").orElseThrow();
+        assertThat(b.timeoutMs()).isEqualTo(1_000); // 夾在 1–60 秒
+        assertThat(b.maxBytes()).isEqualTo(16 * 1024 * 1024);
+        assertThat(c.has("a")).isTrue();
+        assertThat(c.has("z")).isFalse();
         assertThat(c.has(null)).isFalse();
+    }
+
+    @Test
+    @DisplayName("公告的資源是「來源/查詢」，停用的查詢不公告、也不算有")
+    void resources() {
+        DataSourceConfig c = parse("{\"a\":{\"url\":\"http://127.0.0.1:1\"," + Q + "},"
+                + "\"b\":{\"url\":\"http://127.0.0.1:2\",\"queries\":{\"x\":{\"path\":\"/x\"},\"y\":{\"path\":\"/y\",\"disabled\":true}}}}");
+        assertThat(c.resources()).containsExactly("a/items.all", "b/x");
+        assertThat(c.hasQuery("b", "x")).isTrue();
+        assertThat(c.hasQuery("b", "y")).isFalse();
+        assertThat(c.hasQuery("b", "nope")).isFalse();
+        assertThat(c.hasQuery("nope", "x")).isFalse();
+    }
+
+    @Test
+    @DisplayName("沒有 queries 的來源不接受（第一版的 allow 已移除）；壞掉的查詢略過，其他照用")
+    void queriesRequired() {
+        assertThat(parse("{\"a\":{\"url\":\"http://127.0.0.1:1\",\"allow\":[\"/api/\"]}}").names()).isEmpty();
+        assertThat(parse("{\"a\":{\"url\":\"http://127.0.0.1:1\",\"queries\":{}}}").names()).isEmpty();
+        DataSourceConfig c = parse("{\"a\":{\"url\":\"http://127.0.0.1:1\",\"allow\":[\"/api/\"],"
+                + "\"queries\":{\"ok\":{\"path\":\"/ok\"},\"bad\":{\"path\":\"../x\"}}}}");
+        assertThat(c.source("a").orElseThrow().queries()).containsOnlyKeys("ok");
+        assertThat(parse("{\"a\":{\"url\":\"http://127.0.0.1:1\",\"queries\":{\"bad\":{\"path\":\"x\"}}}}").names())
+                .isEmpty();
     }
 
     @Test
     @DisplayName("只接受本機網址，除非 allowRemote")
     void loopbackOnly() {
-        assertThat(parse("{\"a\":{\"url\":\"http://192.168.1.141:8300\"}}").names()).isEmpty();
-        assertThat(parse("{\"a\":{\"url\":\"http://127.0.0.1.evil.com:8300\"}}").names()).isEmpty();
-        assertThat(parse("{\"a\":{\"url\":\"http://192.168.1.141:8300\",\"allowRemote\":true}}").names())
+        assertThat(parse("{\"a\":{\"url\":\"http://192.168.1.141:8300\"," + Q + "}}").names()).isEmpty();
+        assertThat(parse("{\"a\":{\"url\":\"http://127.0.0.1.evil.com:8300\"," + Q + "}}").names()).isEmpty();
+        assertThat(parse("{\"a\":{\"url\":\"http://192.168.1.141:8300\",\"allowRemote\":true," + Q + "}}").names())
                 .containsExactly("a");
-        assertThat(parse("{\"a\":{\"url\":\"http://[::1]:8300\"}}").names()).containsExactly("a");
+        assertThat(parse("{\"a\":{\"url\":\"http://[::1]:8300\"," + Q + "}}").names()).containsExactly("a");
         assertThat(DataSourceConfig.isLoopback("127.0.0.5")).isTrue();
         assertThat(DataSourceConfig.isLoopback("localhost")).isTrue();
         assertThat(DataSourceConfig.isLoopback("10.10.2.11")).isFalse();
     }
 
     @Test
-    @DisplayName("不合法的項目略過，不影響其他項目")
+    @DisplayName("不合法的來源略過，不影響其他來源")
     void invalidEntriesSkipped() {
         DataSourceConfig c = parse("{"
-                + "\"ok\":{\"url\":\"http://127.0.0.1:1\"},"
-                + "\"bad name\":{\"url\":\"http://127.0.0.1:1\"},"
-                + "\"db\":{\"type\":\"sqlite\",\"url\":\"http://127.0.0.1:1\"},"
-                + "\"ftp\":{\"url\":\"ftp://127.0.0.1/\"},"
-                + "\"nourl\":{},"
-                + "\"q\":{\"url\":\"http://127.0.0.1:1/?x=1\"},"
-                + "\"user\":{\"url\":\"http://u:p@127.0.0.1:1\"},"
-                + "\"dots\":{\"url\":\"http://127.0.0.1:1\",\"allow\":[\"/api/../\"]},"
-                + "\"rel\":{\"url\":\"http://127.0.0.1:1\",\"allow\":[\"api/\"]},"
-                + "\"empty\":{\"url\":\"http://127.0.0.1:1\",\"allow\":[]},"
+                + "\"ok\":{\"url\":\"http://127.0.0.1:1\"," + Q + "},"
+                + "\"bad name\":{\"url\":\"http://127.0.0.1:1\"," + Q + "},"
+                + "\"db\":{\"type\":\"sqlite\",\"url\":\"http://127.0.0.1:1\"," + Q + "},"
+                + "\"ftp\":{\"url\":\"ftp://127.0.0.1/\"," + Q + "},"
+                + "\"nourl\":{" + Q + "},"
+                + "\"q\":{\"url\":\"http://127.0.0.1:1/?x=1\"," + Q + "},"
+                + "\"user\":{\"url\":\"http://u:p@127.0.0.1:1\"," + Q + "},"
                 + "\"str\":\"http://127.0.0.1:1\"}");
         assertThat(c.names()).containsExactly("ok");
     }

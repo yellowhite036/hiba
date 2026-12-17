@@ -120,8 +120,8 @@ public class AutoTrackStarter {
                         resourceMap.put("fileName", fileNameList);
                     }
 
-                    // getData：這台機器上的外部資料來源（env.json 的 DataSources），以名稱公告給 broker
-                    resourceMap.put("dataSource", new ArrayList<>(DataSourceConfig.get().names()));
+                    // getData：這台機器開放的具名查詢（env.json 的 DataSources），以「來源/查詢」公告給 broker
+                    resourceMap.put("dataSource", new ArrayList<>(DataSourceConfig.get().resources()));
 
                     Map<String, Object> method = (Map<String, Object>) mServiceInfo.get("method");
 

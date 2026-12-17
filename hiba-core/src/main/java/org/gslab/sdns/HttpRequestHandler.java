@@ -41,6 +41,7 @@ import org.gslab.util.PathUtil;
 import org.gslab.util.StringUtil;
 import org.gslab.context.RequestContext;
 import org.gslab.datasource.DataRecord;
+import org.gslab.datasource.GetDataRequest;
 import org.gslab.model.RequestId;
 import org.gslab.model.response.FileOperationResult;
 import org.gslab.model.response.ResponseAdapter;
@@ -283,6 +284,16 @@ public class HttpRequestHandler extends SimpleChannelInboundHandler<FullHttpRequ
 
             // Ensure requestId is in the map
             requestMap.put("requestId", requestId);
+
+            // getData：params 轉成 JSON 文字（才能序列化送到別台）；形狀不對（含已停用的 path）直接回 400
+            if ("getData".equals(requestMap.get("serviceName"))) {
+                GetDataRequest.normalize(requestMap);
+                String bad = GetDataRequest.problem(requestMap);
+                if (bad != null) {
+                    sendErrorResponse(ctx, HttpResponseStatus.BAD_REQUEST, bad, requestId);
+                    return;
+                }
+            }
 
             // Process request asynchronously using RequestContext
             processRequestAsync(ctx, requestMap, null, requestId);
@@ -830,7 +841,11 @@ public class HttpRequestHandler extends SimpleChannelInboundHandler<FullHttpRequ
         if (why == null && result != null && result.get("message") instanceof String m) {
             why = m;
         }
-        UnifiedError.ErrorCode code = why != null && why.contains("has no data source")
+        UnifiedError.ErrorCode code = why != null && (why.contains("Invalid parameter")
+                        || why.contains("getData path requests were removed"))
+                ? UnifiedError.ErrorCode.INVALID_PARAMETER
+                : why != null && why.contains("has no data source")
+                        || why != null && why.contains("has no query")
                         || why != null && why.startsWith("No node in reach")
                         || why != null && why.contains("no upstream broker")
                 ? UnifiedError.ErrorCode.RESOURCE_NOT_FOUND

@@ -19,19 +19,25 @@ import org.junit.jupiter.api.Test;
 
 class HttpDataConnectorTest {
 
-    static final String ORDERS = "[{\"id\":\"SO-202612-001\",\"customer\":\"台灣精密\"}]";
+    static final String ITEMS = "[{\"id\":\"A-001\",\"name\":\"台灣精密\"}]";
     static HttpServer server;
     static int port;
+    static volatile String lastPath;
     static volatile String lastQuery;
+    static volatile String lastMethod;
+    static volatile String lastBody;
     static volatile String lastNodeHeader;
 
     @BeforeAll
     static void start() throws Exception {
         server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
-        server.createContext("/api/orders", ex -> {
+        server.createContext("/api/items", ex -> {
+            lastPath = ex.getRequestURI().getRawPath();
             lastQuery = ex.getRequestURI().getRawQuery();
+            lastMethod = ex.getRequestMethod();
+            lastBody = new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
             lastNodeHeader = ex.getRequestHeaders().getFirst("X-HiBA-Node");
-            send(ex, 200, "application/json; charset=utf-8", ORDERS.getBytes(StandardCharsets.UTF_8));
+            send(ex, 200, "application/json; charset=utf-8", ITEMS.getBytes(StandardCharsets.UTF_8));
         });
         server.createContext("/api/big", ex -> send(ex, 200, "text/plain", new byte[5000]));
         server.createContext("/api/noise", ex -> {
@@ -60,72 +66,101 @@ class HttpDataConnectorTest {
         server.stop(0);
     }
 
+    static final String QUERIES = "{"
+            + "\"all\":{\"path\":\"/api/items\",\"query\":{\"since\":\"{since}\",\"kind\":\"x y\"},"
+            + "  \"params\":{\"since\":{\"type\":\"date\",\"required\":false}}},"
+            + "\"one\":{\"path\":\"/api/items/{id}\",\"params\":{\"id\":{\"type\":\"string\",\"pattern\":\"^.{1,40}$\"}}},"
+            + "\"search\":{\"method\":\"POST\",\"path\":\"/api/items\","
+            + "  \"body\":{\"q\":\"{q}\",\"limit\":\"{n}\",\"tag\":\"t-{q}\",\"opt\":\"{since}\"},"
+            + "  \"params\":{\"q\":{\"type\":\"string\",\"pattern\":\"^[a-z]+$\"},\"n\":{\"type\":\"int\"},"
+            + "            \"since\":{\"type\":\"date\",\"required\":false}}},"
+            + "\"big\":{\"path\":\"/api/big\"},\"noise\":{\"path\":\"/api/noise\"},\"moved\":{\"path\":\"/api/moved\"}}";
+
     static DataSourceConfig.Source source(int maxBytes) {
-        return DataSourceConfig.parse(new JSONObject("{\"DataSources\":{\"erp\":{\"url\":\"http://127.0.0.1:" + port
-                        + "\",\"allow\":[\"/api/\"],\"maxBytes\":" + maxBytes + "}}}"))
-                .source("erp")
+        return DataSourceConfig.parse(new JSONObject("{\"DataSources\":{\"src\":{\"url\":\"http://127.0.0.1:" + port
+                        + "\",\"maxBytes\":" + maxBytes + ",\"queries\":" + QUERIES + "}}}"))
+                .source("src")
                 .orElseThrow();
     }
 
+    static QueryDef query(String name) {
+        return source(1 << 20).query(name).orElseThrow();
+    }
+
     @Test
-    @DisplayName("路徑檢查：只能在 allow 前綴底下，擋 ..、編碼字元、雙斜線、反斜線、空白")
-    void pathChecks() {
+    @DisplayName("組網址：路徑參數整段編碼（/ 和 .. 跳不出去）、查詢字串編碼、沒填的選填參數拿掉")
+    void targets() {
         DataSourceConfig.Source s = source(1 << 20);
-        assertThat(HttpDataConnector.checkPath(s, "/api/orders")).isNull();
-        assertThat(HttpDataConnector.checkPath(s, "/api/view/orders?q=SO-2026&status=pending")).isNull();
-        assertThat(HttpDataConnector.checkPath(s, "/api/view/orders?q=%E5%8F%B0")).isNull();
-        assertThat(HttpDataConnector.checkPath(s, null)).isNotNull();
-        assertThat(HttpDataConnector.checkPath(s, "")).isNotNull();
-        assertThat(HttpDataConnector.checkPath(s, "api/orders")).isNotNull();
-        assertThat(HttpDataConnector.checkPath(s, "/admin")).contains("not allowed");
-        assertThat(HttpDataConnector.checkPath(s, "/api/../admin")).isNotNull();
-        assertThat(HttpDataConnector.checkPath(s, "/api/./x")).isNotNull();
-        assertThat(HttpDataConnector.checkPath(s, "/api/%2e%2e/admin")).isNotNull();
-        assertThat(HttpDataConnector.checkPath(s, "/api/x%2Fy")).isNotNull();
-        assertThat(HttpDataConnector.checkPath(s, "//evil.com/api/")).isNotNull();
-        assertThat(HttpDataConnector.checkPath(s, "/api/x\\y")).isNotNull();
-        assertThat(HttpDataConnector.checkPath(s, "/api/x y")).isNotNull();
-        assertThat(HttpDataConnector.checkPath(s, "/api/x#y")).isNotNull();
-        assertThat(HttpDataConnector.checkPath(s, "/api/orders?q=台")).contains("percent-encode");
-        assertThat(HttpDataConnector.checkPath(s, "/api" + "x".repeat(2000))).contains("too long");
+        String base = "http://127.0.0.1:" + port;
+        assertThat(HttpDataConnector.target(s, query("all"), Map.of()).uri().toString())
+                .isEqualTo(base + "/api/items?kind=x%20y");
+        assertThat(HttpDataConnector.target(s, query("all"), Map.of("since", "2026-12-01")).uri().toString())
+                .isEqualTo(base + "/api/items?kind=x%20y&since=2026-12-01"); // 依名稱排序
+        assertThat(HttpDataConnector.target(s, query("one"), Map.of("id", "../../admin")).uri().getRawPath())
+                .isEqualTo("/api/items/..%2F..%2Fadmin");
+        assertThat(HttpDataConnector.target(s, query("one"), Map.of("id", "台 1?x#y")).uri().getRawPath())
+                .isEqualTo("/api/items/%E5%8F%B0%201%3Fx%23y");
+        assertThatThrownBy(() -> HttpDataConnector.target(s, query("one"), Map.of("id", "..")))
+                .hasMessageContaining(". or ..");
+    }
+
+    @Test
+    @DisplayName("POST body：整個值是參數時保留型別，夾在文字裡照文字換，沒填的是 null")
+    void postBody() throws Exception {
+        QueryDef q = query("search");
+        Map<String, Object> p = q.checkParams(Map.of("q", "bolt", "n", 5));
+        HttpDataConnector.Target t = HttpDataConnector.target(source(1 << 20), q, p);
+        JSONObject body = new JSONObject(t.body());
+        assertThat(body.get("q")).isEqualTo("bolt");
+        assertThat(body.getLong("limit")).isEqualTo(5L);
+        assertThat(body.get("tag")).isEqualTo("t-bolt");
+        assertThat(body.isNull("opt")).isTrue();
+
+        new HttpDataConnector().fetch(source(1 << 20), q, p, "n");
+        assertThat(lastMethod).isEqualTo("POST");
+        assertThat(new JSONObject(lastBody).getLong("limit")).isEqualTo(5L);
     }
 
     @Test
     @DisplayName("讀取：內容、雜湊、查詢字串與節點名稱都送到")
     void fetch() throws Exception {
-        HttpDataConnector.Fetch f = new HttpDataConnector().fetch(source(1 << 20), "/api/orders?status=pending", "NewNode-141");
+        HttpDataConnector.Fetch f = new HttpDataConnector()
+                .fetch(source(1 << 20), query("all"), Map.of("since", "2026-12-01"), "NewNode-141");
         assertThat(f.status()).isEqualTo(200);
-        assertThat(new String(f.body(), StandardCharsets.UTF_8)).isEqualTo(ORDERS);
-        assertThat(f.sha256()).isEqualTo(DataRecord.sha256Hex(ORDERS.getBytes(StandardCharsets.UTF_8)));
+        assertThat(new String(f.body(), StandardCharsets.UTF_8)).isEqualTo(ITEMS);
+        assertThat(f.sha256()).isEqualTo(DataRecord.sha256Hex(ITEMS.getBytes(StandardCharsets.UTF_8)));
         assertThat(f.contentType()).startsWith("application/json");
-        assertThat(lastQuery).isEqualTo("status=pending");
+        assertThat(lastMethod).isEqualTo("GET");
+        assertThat(lastPath).isEqualTo("/api/items");
+        assertThat(lastQuery).isEqualTo("kind=x%20y&since=2026-12-01");
         assertThat(lastNodeHeader).isEqualTo("NewNode-141");
     }
 
     @Test
-    @DisplayName("超過 maxBytes 丟 TooLarge；不跟隨轉址；不合法路徑不送出")
+    @DisplayName("超過 maxBytes 丟 TooLarge；不跟隨轉址")
     void limits() throws Exception {
         HttpDataConnector c = new HttpDataConnector();
-        assertThatThrownBy(() -> c.fetch(source(1024), "/api/big", "n"))
+        DataSourceConfig.Source small = source(1024);
+        assertThatThrownBy(() -> c.fetch(small, small.query("big").orElseThrow(), Map.of(), "n"))
                 .isInstanceOf(HttpDataConnector.TooLargeException.class);
-        assertThat(c.fetch(source(1 << 20), "/api/moved", "n").status()).isEqualTo(302);
-        assertThatThrownBy(() -> c.fetch(source(1 << 20), "/api/../x", "n"))
-                .isInstanceOf(IllegalArgumentException.class);
+        assertThat(c.fetch(source(1 << 20), query("moved"), Map.of(), "n").status()).isEqualTo(302);
     }
 
     @Test
-    @DisplayName("讀取紀錄：壓縮傳送、解壓後雜湊吻合、JSON 另外解析；內容被改過時 verified=false")
+    @DisplayName("讀取紀錄：壓縮傳送、解壓後雜湊吻合、帶查詢名稱與參數；內容被改過時 verified=false")
     void recordRoundTrip() throws Exception {
-        HttpDataConnector.Fetch f = new HttpDataConnector().fetch(source(1 << 20), "/api/orders", "NewNode-141");
-        Map<String, Object> rec = DataRecord.of("erp", "/api/orders", "NewNode-141", f);
+        QueryDef q = query("all");
+        HttpDataConnector.Fetch f = new HttpDataConnector().fetch(source(1 << 20), q, Map.of(), "NewNode-141");
+        Map<String, Object> rec = DataRecord.of("src", q, "{\"since\":null}", "NewNode-141", f, ResultShaper.shape(q, f));
         assertThat(rec.get("bodyGzip")).isInstanceOf(byte[].class);
         assertThat(rec).doesNotContainKey("body");
 
         Map<String, Object> out = DataRecord.toResponse(rec);
-        assertThat(out.get("body")).isEqualTo(ORDERS);
+        assertThat(out.get("body")).isEqualTo(ITEMS);
         assertThat(out.get("verified")).isEqualTo(true);
         assertThat(out.get("json").toString()).contains("台灣精密");
-        assertThat(out).containsEntry("node", "NewNode-141").containsEntry("source", "erp");
+        assertThat(out).containsEntry("node", "NewNode-141").containsEntry("source", "src")
+                .containsEntry("query", "all").containsEntry("rows", 1).containsEntry("sourceSha256", f.sha256());
 
         Map<String, Object> tampered = new HashMap<>(rec);
         tampered.put("bodyGzip", DataRecord.gzip("[]".getBytes(StandardCharsets.UTF_8)));
@@ -133,12 +168,13 @@ class HttpDataConnectorTest {
     }
 
     @Test
-    @DisplayName("壓縮後仍超過傳送上限：丟例外，提示改用篩選")
+    @DisplayName("壓縮後仍超過傳送上限：丟例外，提示用參數縮小")
     void tooLargeToTransfer() throws Exception {
-        HttpDataConnector.Fetch f = new HttpDataConnector().fetch(source(1 << 20), "/api/noise", "n");
-        assertThatThrownBy(() -> DataRecord.of("erp", "/api/noise", "n", f))
+        QueryDef q = query("noise");
+        HttpDataConnector.Fetch f = new HttpDataConnector().fetch(source(1 << 20), q, Map.of(), "n");
+        assertThatThrownBy(() -> DataRecord.of("src", q, null, "n", f, ResultShaper.shape(q, f)))
                 .isInstanceOf(DataRecord.TooLargeToTransferException.class)
-                .hasMessageContaining("filter");
+                .hasMessageContaining("parameters");
     }
 
     @Test

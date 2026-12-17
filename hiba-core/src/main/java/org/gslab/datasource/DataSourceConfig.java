@@ -10,7 +10,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.regex.Pattern;
-import org.json.JSONArray;
 import org.json.JSONObject;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -20,11 +19,15 @@ import org.slf4j.LoggerFactory;
  *
  * <pre>
  * "DataSources": {
- *   "erp": { "type": "http", "url": "http://127.0.0.1:8300", "allow": ["/api/", "/export/"] }
+ *   "&lt;來源名稱&gt;": {
+ *     "type": "http", "url": "http://127.0.0.1:&lt;埠&gt;",
+ *     "queries": { "&lt;查詢名稱&gt;": { "path": "/...", "params": { ... } } }
+ *   }
  * }
  * </pre>
  *
- * <p>來源名稱會在 HiBA 啟動時當成 {@code dataSource} 資源公告給 broker，其他節點就能以名稱讀取。
+ * <p>第二版只接受具名查詢（見 {@link QueryDef}）：資料擁有者列出開放的查詢，沒列的讀不到；第一版的 {@code allow}
+ * 路徑前綴已移除。每個「來源/查詢」在 HiBA 啟動時當成 {@code dataSource} 資源公告給 broker。
  * 只接受連到本機（loopback）的網址：HiBA 讀的是「這台機器上的系統」，要連別台必須明確寫 {@code "allowRemote": true}。
  * 不合法的項目只記 log、略過，不會影響其他來源或 HiBA 啟動。
  */
@@ -36,10 +39,15 @@ public final class DataSourceConfig {
     static final Pattern NAME = Pattern.compile("[A-Za-z0-9][A-Za-z0-9_.-]{0,31}");
     public static final int DEFAULT_TIMEOUT_MS = 10_000;
     public static final int DEFAULT_MAX_BYTES = 2 * 1024 * 1024;
-    static final List<String> DEFAULT_ALLOW = List.of("/api/");
 
-    /** 一個資料來源。allow 是允許讀取的路徑前綴 */
-    public record Source(String name, String type, URI baseUrl, List<String> allow, int timeoutMs, int maxBytes) {}
+    /** 一個資料來源與它開放的具名查詢 */
+    public record Source(String name, String type, URI baseUrl, Map<String, QueryDef> queries, int timeoutMs,
+            int maxBytes) {
+
+        public Optional<QueryDef> query(String q) {
+            return q == null ? Optional.empty() : Optional.ofNullable(queries.get(q));
+        }
+    }
 
     private static volatile DataSourceConfig instance;
 
@@ -77,7 +85,7 @@ public final class DataSourceConfig {
             JSONObject root = new JSONObject(Files.readString(Path.of(envJsonPath)));
             DataSourceConfig c = parse(root);
             if (!c.sources.isEmpty()) {
-                log.info("[DataSource] {} data source(s): {}", c.sources.size(), c.describe());
+                log.info("[DataSource] {} data source(s) with named queries: {}", c.sources.size(), c.describe());
             }
             return c;
         } catch (Exception e) {
@@ -141,25 +149,31 @@ public final class DataSourceConfig {
             throw new IllegalArgumentException("url host '" + base.getHost()
                     + "' is not this machine (127.0.0.1/localhost/::1); set \"allowRemote\": true to allow it");
         }
-        List<String> allow = new ArrayList<>();
-        JSONArray a = o.optJSONArray("allow");
-        if (a == null) {
-            allow.addAll(DEFAULT_ALLOW);
-        } else {
-            for (int i = 0; i < a.length(); i++) {
-                String p = a.optString(i, "");
-                if (!p.startsWith("/") || p.contains("..") || p.contains("?") || p.contains("#") || p.contains("\\")) {
-                    throw new IllegalArgumentException("allow entry '" + p + "' must be a path prefix starting with /");
-                }
-                allow.add(p);
+        if (o.has("allow")) {
+            log.warn("[DataSource] {}.{}.allow is ignored: path requests were removed in getData v2, list named queries instead",
+                    ENV_KEY, name);
+        }
+        JSONObject qs = o.optJSONObject("queries");
+        if (qs == null || qs.isEmpty()) {
+            throw new IllegalArgumentException("no \"queries\" (getData v2 only serves named queries)");
+        }
+        Map<String, QueryDef> queries = new LinkedHashMap<>();
+        for (String q : qs.keySet()) {
+            if (q.startsWith("//")) {
+                continue;
+            }
+            try {
+                queries.put(q, QueryDef.parse(q, qs.optJSONObject(q)));
+            } catch (IllegalArgumentException | org.json.JSONException e) {
+                log.warn("[DataSource] Ignoring {}.{}.queries.{}: {}", ENV_KEY, name, q, e.getMessage());
             }
         }
-        if (allow.isEmpty()) {
-            throw new IllegalArgumentException("allow must not be empty");
+        if (queries.isEmpty()) {
+            throw new IllegalArgumentException("none of its queries is valid");
         }
         int timeout = clamp(o.optInt("timeoutMs", DEFAULT_TIMEOUT_MS), 1_000, 60_000);
         int maxBytes = clamp(o.optInt("maxBytes", DEFAULT_MAX_BYTES), 1024, 16 * 1024 * 1024);
-        return new Source(name, type, base, List.copyOf(allow), timeout, maxBytes);
+        return new Source(name, type, base, Collections.unmodifiableMap(queries), timeout, maxBytes);
     }
 
     static boolean isLoopback(String host) {
@@ -187,13 +201,31 @@ public final class DataSourceConfig {
         return name == null ? Optional.empty() : Optional.ofNullable(sources.get(name));
     }
 
+    /** 這台有沒有這個來源的這個查詢（停用的不算） */
+    public boolean hasQuery(String source, String query) {
+        return source(source).flatMap(s -> s.query(query)).filter(q -> !q.disabled()).isPresent();
+    }
+
+    /** 公告給 broker 的資源：「來源/查詢」，停用的查詢不公告 */
+    public List<String> resources() {
+        List<String> out = new ArrayList<>();
+        sources.values().forEach(s -> s.queries().values().stream()
+                .filter(q -> !q.disabled())
+                .forEach(q -> out.add(resource(s.name(), q.name()))));
+        return out;
+    }
+
+    public static String resource(String source, String query) {
+        return source + "/" + query;
+    }
+
     String describe() {
         StringBuilder b = new StringBuilder();
         sources.values().forEach(s -> {
             if (b.length() > 0) {
                 b.append(", ");
             }
-            b.append(s.name()).append(" -> ").append(s.baseUrl()).append(' ').append(s.allow());
+            b.append(s.name()).append(" -> ").append(s.baseUrl()).append(' ').append(s.queries().keySet());
         });
         return b.toString();
     }
