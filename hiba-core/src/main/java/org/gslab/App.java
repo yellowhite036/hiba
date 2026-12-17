@@ -432,6 +432,7 @@ public class App {
             }
 
             logger.atInfo().addKeyValue("requestId", requestId).log("Local can handle - executing directly");
+            org.gslab.authorization.AuthorizationService.get().noteInitiatorLocal(requestId, serviceName);
 
             // Execute locally using Executor instead of queuing for distribution
             try {

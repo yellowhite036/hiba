@@ -119,6 +119,7 @@ Worker（設備）
 |---|---|---|
 | 2a | 決策介面（`Decision`、`TaskCheck`，`addCheck` 掛新模組）；現有檢查搬進來；TPM 簽名的拒絕聲明（`Refusal`，HTTP 403 與轉送回覆都帶）；`REFUSED`、`AUTHORIZING`；`/api/tasks` 的 `authorization` 欄位（requestId 已在發起憑據裡） | 行為不變，只多出理由與狀態（**已實作，2026-12-15**） |
 | 2b | ServicePolicy 合約（`hiba-core/contract/ServicePolicy.sol`，`deploy/besu/deploy_policy.sh`）＋治理提案（/gov 與 `hiba_ctl gov level／unlist／rule／review-timeout`）；部署時登記現有 7 個服務的等級；broker 依政策評估收到的簽章，記在 `/api/tasks` 的 `authorization.policy` | log：只記錄「這個任務是幾級、依新規則會不會通過」，不影響派送（**已實作，2026-12-16**）。憑證 V2 移到 2d：等所有節點都看得懂 V2 之後才開始送，避免換版期間舊版 Validator 驗不過 |
+| 2b+ | 本機執行的授權缺口（見第 9 節）：broker 分給自己的任務也收集 Validator 簽章並自己驗證（`Authorization.localExecution`）；發起節點自己處理的請求記錄政策等級 | log → enforce（**已實作，2026-12-17**） |
 | 2c | Worker 本地安全政策 | log → enforce |
 | 2d | 依等級的門檻（L2、L3 用 4/5）；REVIEW 與 `AWAITING_APPROVAL`；本機核准頁 | log → enforce |
 | 之後 | Capability（設備 TPM 簽的能力清單）、Safety（參數規則）檢查模組；AI 派送 | 有實際需求時再做 |
@@ -135,3 +136,25 @@ Worker（設備）
 
 等級規則（合約預設）：L0、L1 需要 floor(n/2)+1（5 台要 3 台）；L2、L3 需要 floor(2n/3)+1（5 台要 4 台）。
 高等級的規則不能比低等級鬆，由合約檢查。
+
+## 9. 本機執行的授權缺口（2026-12-17）
+
+**發現經過**：工廠總覽頁經 getData 讀 173 的 QMS 時，任務紀錄的 `authorization` 是 null。
+
+**原因**：只有 broker 派給別台的任務會附授權憑證（`DistributionThreadExecutor` 呼叫 `attach()`，執行節點在
+`ClientChannelHandlers.checkAuthorization` 用 `verify()` 自己驗證）。另外兩條路完全不檢查：
+
+| 路徑 | 例子 | 以前 | 現在 |
+|---|---|---|---|
+| B：broker 分給自己（`DistributionThreadExecutor.handleLocalTask`） | 205 讀 173 的 QMS、讀 11 的 MES；對 173 發起 InitializeDevice | 不檢查：遠端發起者繞過發起者角色、Validator 共識、政策等級 | 和派給別台一樣：附發起憑據、替自己收集 Validator 簽章、自己驗證（`AuthorizationService.authorizeLocal`）；結果記在 `/api/tasks` |
+| A：發起節點自己就能處理（`App.sendRequest` 的「Local can handle」） | 205 讀自己的 WMS | 不檢查 | 仍不檢查，記錄政策等級（`noteInitiatorLocal`）；L2、L3 記成 WARN |
+
+**設定**：env.json `Authorization.localExecution`：`off`（舊行為）／`log`（預設：照常執行，記錄驗證結果）／`enforce`（驗證不過就不執行，
+回 `authorizationRejected`）。不會比 `mode` 嚴（mode=log 時最多 log）。log 觀察約 1 天、確認沒有誤擋再改 enforce。
+
+**A 為什麼暫時不擋**：HTTP 入口只接受本機連線，能發起的只有這台上的程式，它本來就能直接操作這台的系統，所以 L0、L1 擋了也沒有意義。
+但 AI 在節點上「對自己發 L2、L3 任務」不該繞過人工核准（第 1 節的情況 3）。目前本機請求沒有取得授權憑證的路
+（發起節點不一定連得到 Validator，例如廠區網路的 11、12），而 BlockchainFileProtect（L2）常在本機執行，
+現在就擋會讓它無法使用。所以 A 的 L2、L3 留到第 2d 階段，和本機核准頁一起做。
+
+**代價**：broker 本機執行的任務多一輪簽章（約 1 秒；Validator 連不到時最多等 `signTimeoutMs`）。

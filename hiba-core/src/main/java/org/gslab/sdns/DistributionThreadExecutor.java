@@ -519,6 +519,28 @@ public class DistributionThreadExecutor implements Runnable {
             Executor executor = service.getExecutor();
             Map<String, Object> localTaskCompatMap = TaskDataAdapter.taskAssignmentToMap(localTask);
 
+            // broker 自己執行也要授權（localExecution）：和派給別台一樣附發起憑據、收集 Validator 簽章，再自己驗證。
+            // 以前這條路完全不檢查，broker 上的資源與服務會繞過發起者角色、Validator 共識與政策等級
+            TaskRequest req = distributor.getTaskRequest();
+            Object initiator = req.getTaskSpecificData() == null
+                    ? null
+                    : req.getTaskSpecificData().get(InitiatorStamp.KEY);
+            if (initiator != null) {
+                localTaskCompatMap.put(InitiatorStamp.KEY, initiator);
+            }
+            String trackId = String.valueOf(requestId);
+            AuthorizationService auth = AuthorizationService.get();
+            if (auth.isEnabled()) {
+                TaskTracker.get().state(trackId, TaskTracker.State.AUTHORIZING);
+            }
+            AuthorizationService.LocalCheck lc = auth.authorizeLocal(localTaskCompatMap, requestId, requestName, serviceName);
+            if (lc.attach() != null) {
+                TaskTracker.get().authorization(trackId, HiBAInitial.nodeName, lc.attach().toJson());
+            }
+            if (auth.isEnabled()) {
+                TaskTracker.get().state(trackId, TaskTracker.State.DISTRIBUTING);
+            }
+
             executor.setTier(tier);
             executor.setTaskInformation(localTaskCompatMap);
 
@@ -535,6 +557,16 @@ public class DistributionThreadExecutor implements Runnable {
 
             // Capture requestId before submitting to taskExecutor
             RequestId requestIdForTask = localTask.getRequestId();
+
+            if (!lc.run()) {
+                String localId = requestIdForTask == null ? String.valueOf(requestId) : requestIdForTask.toString();
+                Map<String, Object> refused = TaskFailure.of(requestName, localId, serviceName, HiBAInitial.nodeName,
+                        "Unauthorized: " + lc.reason(), "authorizationRejected");
+                if (TaskTracker.get().acceptResult(HiBAInitial.nodeName, localId, false)) {
+                    taskResultList.put(HiBAInitial.nodeName, refused);
+                }
+                return;
+            }
 
             ExecutorService currentExecutor = taskExecutorProvider.getTaskExecutor();
             if (currentExecutor.isShutdown() || currentExecutor.isTerminated()) {

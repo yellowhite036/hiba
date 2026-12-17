@@ -731,6 +731,78 @@ public final class AuthorizationService {
     // Worker 端：執行前自行驗證
     // =====================================================================
 
+    // =====================================================================
+    // broker 自己執行的任務（localExecution）
+    // =====================================================================
+
+    /**
+     * broker 分給自己的任務的授權結果。
+     *
+     * @param run     要不要執行
+     * @param reason  驗證結果的說明（不執行時就是拒絕理由）
+     * @param attach  收集簽章的結果（給 /api/tasks）；沒有檢查時為 null
+     */
+    public record LocalCheck(boolean run, String reason, AttachResult attach) {}
+
+    /**
+     * broker 自己執行的任務以前不經過網路、完全不檢查授權：發起者角色、Validator 共識、政策等級都會被繞過。
+     * 現在和派給別台一樣：替自己收集 Validator 簽章（{@link #attach}），再像執行節點一樣自己驗證（{@link #verify}）。
+     * 要在 taskMap 最後一次修改（含發起憑據）之後呼叫；憑證會放進 taskMap。
+     */
+    public LocalCheck authorizeLocal(Map<String, Object> taskMap, Object requestId, String requestName, String serviceName) {
+        AuthorizationConfig.Mode m = config.getLocalExecution();
+        if (!isEnabled() || m == AuthorizationConfig.Mode.OFF) {
+            return new LocalCheck(true, "localExecution off", null);
+        }
+        String self = String.valueOf(HiBAInitial.nodeName);
+        AttachResult ar = attach(taskMap, self, requestId, requestName, serviceName);
+        Verdict v = verify(taskMap);
+        boolean run = shouldRunLocal(m, v.ok());
+        if (v.ok()) {
+            log.info("[Auth] Local task {} {} authorized: {} valid validator signatures (need {}), {}",
+                    requestId, serviceName, v.validSignatures(), v.required(), v.reason());
+        } else if (run) {
+            log.warn("[Auth] Local task {} {} would be rejected (localExecution=log, still executing): {}",
+                    requestId, serviceName, v.reason());
+        } else {
+            log.error("[Auth] Local task {} {} REJECTED (localExecution=enforce, not executing): {}",
+                    requestId, serviceName, v.reason());
+        }
+        return new LocalCheck(run, v.reason(), ar);
+    }
+
+    /** enforce 時驗證不過就不執行；off、log 一律執行 */
+    static boolean shouldRunLocal(AuthorizationConfig.Mode mode, boolean verified) {
+        return verified || mode != AuthorizationConfig.Mode.ENFORCE;
+    }
+
+    /**
+     * 發起節點自己就能處理、不經過任何 broker 的請求（例：205 讀自己的 WMS）：目前不檢查，只記錄政策等級。
+     * HTTP 入口只接受本機連線，能發起的只有這台上的程式；L2、L3 之後要在第 2d 階段的本機核准流程處理。
+     */
+    public void noteInitiatorLocal(Object requestId, String serviceName) {
+        if (!isEnabled()) {
+            return;
+        }
+        ServicePolicy p = policy;
+        Optional<ServicePolicy.Snapshot> snap = p == null ? Optional.empty() : p.current();
+        if (snap.isEmpty()) {
+            log.info("[Auth] Request {} {} runs on this node only (no broker, no validator authorization)",
+                    requestId, serviceName);
+            return;
+        }
+        ServicePolicy.Level lv = snap.get().levelOf(serviceName);
+        String msg = "[Auth] Request {} {} is {} (policy v{}) and runs on this node only "
+                + "(no broker, no validator authorization){}";
+        Object[] args = {requestId, serviceName, lv.label(), lv.policyVersion(),
+                lv.level() >= 2 ? " — L2/L3 will need local approval (stage 2d)" : ""};
+        if (lv.level() >= 2) {
+            log.warn(msg, args);
+        } else {
+            log.info(msg, args);
+        }
+    }
+
     /** 驗證任務 Map 裡的授權憑證（mode=off 時一律通過） */
     public Verdict verify(Map<String, Object> taskMap) {
         if (!isEnabled()) {

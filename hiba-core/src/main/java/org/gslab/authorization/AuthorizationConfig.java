@@ -46,6 +46,7 @@ public final class AuthorizationConfig {
     private final String domainId;
     private final Mode initiatorCheck;
     private final int initiatorMaxAgeSeconds;
+    private final Mode localExecution;
 
     /** 發起憑據最長可用多久（trainDeepModel 的多輪分派可能超過 1 小時） */
     static final int DEFAULT_INITIATOR_MAX_AGE_SEC = 7200;
@@ -60,7 +61,8 @@ public final class AuthorizationConfig {
             Transport signTransport,
             String domainId,
             Mode initiatorCheck,
-            int initiatorMaxAgeSeconds) {
+            int initiatorMaxAgeSeconds,
+            Mode localExecution) {
         this.mode = mode;
         this.validatorRegistry = validatorRegistry;
         this.validatorPort = validatorPort;
@@ -73,12 +75,14 @@ public final class AuthorizationConfig {
         Mode ic = mode == Mode.OFF ? Mode.OFF : initiatorCheck;
         this.initiatorCheck = mode == Mode.LOG && ic == Mode.ENFORCE ? Mode.LOG : ic;
         this.initiatorMaxAgeSeconds = initiatorMaxAgeSeconds;
+        Mode le = mode == Mode.OFF ? Mode.OFF : localExecution;
+        this.localExecution = mode == Mode.LOG && le == Mode.ENFORCE ? Mode.LOG : le;
     }
 
     public static AuthorizationConfig off() {
         return new AuthorizationConfig(
                 Mode.OFF, "", 8095, 300, 3000, List.of(), Transport.NETTY, "", Mode.OFF,
-                DEFAULT_INITIATOR_MAX_AGE_SEC);
+                DEFAULT_INITIATOR_MAX_AGE_SEC, Mode.OFF);
     }
 
     public static AuthorizationConfig load(String envJsonPath) {
@@ -114,6 +118,13 @@ public final class AuthorizationConfig {
                 log.warn("[Auth] Unknown Authorization.initiatorCheck '{}', using log", a.optString("initiatorCheck"));
                 initiatorCheck = Mode.LOG;
             }
+            Mode localExecution;
+            try {
+                localExecution = Mode.valueOf(a.optString("localExecution", "log").trim().toUpperCase());
+            } catch (IllegalArgumentException e) {
+                log.warn("[Auth] Unknown Authorization.localExecution '{}', using log", a.optString("localExecution"));
+                localExecution = Mode.LOG;
+            }
             List<String> allowed = new ArrayList<>();
             JSONArray arr = a.optJSONArray("allowedServices");
             if (arr != null) {
@@ -134,7 +145,8 @@ public final class AuthorizationConfig {
                     transport,
                     a.optString("domainId", "").trim(),
                     initiatorCheck,
-                    Math.max(60, a.optInt("initiatorMaxAgeSec", DEFAULT_INITIATOR_MAX_AGE_SEC)));
+                    Math.max(60, a.optInt("initiatorMaxAgeSec", DEFAULT_INITIATOR_MAX_AGE_SEC)),
+                    localExecution);
         } catch (Exception e) {
             log.warn("[Auth] Cannot read Authorization config from {}: {}, using off", envJsonPath, e.getMessage());
             return off();
@@ -186,6 +198,15 @@ public final class AuthorizationConfig {
         return initiatorMaxAgeSeconds;
     }
 
+    /**
+     * broker 自己執行的任務要不要授權（env.json Authorization.localExecution，預設 log）。
+     * broker 分給自己的任務不經過網路，以前完全不檢查；現在和派給別台一樣收集 Validator 簽章、自己驗證。
+     * log：只記錄驗證結果，照常執行；enforce：驗證不過就不執行。不會比整體授權（mode）更嚴。
+     */
+    public Mode getLocalExecution() {
+        return localExecution;
+    }
+
     /** 空的代表不限制服務 */
     public List<String> getAllowedServices() {
         return allowedServices;
@@ -197,6 +218,7 @@ public final class AuthorizationConfig {
                 + ", certTtlSeconds=" + certTtlSeconds + ", signTimeoutMs=" + signTimeoutMs
                 + ", allowedServices=" + allowedServices + ", signTransport=" + signTransport
                 + (domainId.isEmpty() ? "" : ", domainId=" + domainId)
-                + ", initiatorCheck=" + initiatorCheck + ", initiatorMaxAgeSec=" + initiatorMaxAgeSeconds;
+                + ", initiatorCheck=" + initiatorCheck + ", initiatorMaxAgeSec=" + initiatorMaxAgeSeconds
+                + ", localExecution=" + localExecution;
     }
 }

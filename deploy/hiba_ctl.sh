@@ -62,6 +62,9 @@
 #                                 reset＝舊資料庫改名備份後用 seed 重建。節點重開機後要再 start
 #   factory ui <節點> [本機埠]       開 SSH 通道看該節點的系統（預設本機埠 18300＋節點號末兩碼，例：11 → 18311）
 #   erp [節點] [動作]               同 factory（預設 141 start）
+#   overview [節點] [start|stop|status]   工廠資料總覽（預設 205、start）：把 deploy/factory_view 送到 ~/factory_view，
+#                                 背景執行、聽 8310；每 60 秒經 HiBA getData 讀五套系統，串起訂單 → 工單 → 檢驗 → 揀貨 → 出貨，
+#                                 標出跨系統對不上的地方。瀏覽器開 http://<節點IP>:8310/；讀取紀錄在 ~/factory_view/overview_audit.log
 #   datasource [節點|all|a,b] [show|set|remove]
 #                                 getData 的資料來源設定（節點 env.json 的 DataSources，預設 show）。
 #                                 set＝依 factory 的分配寫入「系統名稱 → http://127.0.0.1:8300，可讀 /api/、/export/」，
@@ -706,6 +709,36 @@ factory_one() {  # factory_one <節點> <系統> <動作> [open]
     esac
 }
 
+cmd_overview() {  # overview [節點] [start|stop|status]
+    local n="${1:-205}" act="${2:-start}" src="$REPO/deploy/factory_view" dir='~/factory_view' rport=8310
+    local pat="'^python3 overview\.py'"
+    local stop="pkill -u \"\$(id -un)\" -f $pat && echo '已停止' || echo '本來就沒在跑'"
+    [ -n "${N_TARGET[$n]:-}" ] || die "沒有節點「$n」"
+    hdr "$n：工廠資料總覽"
+    case "$act" in
+        start)
+            tar -C "$src" -cf - overview.py overview.html 2>/dev/null \
+                | on "$n" -- "mkdir -p $dir && tar -m -xf - -C $dir" || die "送不過去"
+            on "$n" -- "{ $stop; } >/dev/null; sleep 0.5; cd $dir || exit 1; \
+                setsid nohup python3 overview.py --port $rport >> overview.out 2>&1 < /dev/null & sleep 2; \
+                pgrep -u \"\$(id -un)\" -f $pat >/dev/null && tail -n 1 $dir/overview.out \
+                || { echo '✘ 沒有啟動起來：'; tail -n 15 $dir/overview.out; exit 1; }" || return 1
+            local host="${N_TARGET[$n]#*@}"
+            if [ -n "${N_JUMP[$n]:-}" ] || [ "$host" = localhost ]; then
+                echo "  廠區網路，這台直接連不到 http://<IP>:$rport/"
+            elif curl -s -m 5 -o /dev/null "http://$host:$rport/"; then
+                echo "  ✔ http://$host:$rport/（第一輪讀取約 10～20 秒）"
+            else
+                echo "  ⚠ 從這台連不到 http://$host:$rport/（$n 有防火牆的話要開 TCP $rport）"
+            fi
+            ;;
+        stop) on "$n" -- "$stop" ;;
+        status) on "$n" -- "pgrep -u \"\$(id -un)\" -af $pat || echo '沒在跑'; tail -n 2 $dir/overview.out 2>/dev/null; \
+                    wc -l < $dir/overview_audit.log 2>/dev/null | sed 's/^/讀取紀錄 /;s/$/ 筆/'" ;;
+        *) die "用法：overview [節點] [start|stop|status]" ;;
+    esac
+}
+
 cmd_datasource() {  # datasource [節點|all|a,b] [show|set|remove]
     local target="${1:-all}" act="${2:-show}" list n
     case "$act" in show|set|remove) ;; *) die "用法：datasource [節點|all|a,b] [show|set|remove]" ;; esac
@@ -834,6 +867,7 @@ case "$sub" in
     datasource) cmd_datasource "$@" ;;
     data) cmd_data "$@" ;;
     erp) cmd_factory "${1:-141}" "${2:-start}" ;;
+    overview) cmd_overview "$@" ;;
     ""|-h|--help|help) sed -n '2,/^set /{/^set /!p}' "$0" ;;
     *) die "不認得的指令：$sub（bash $0 help 看說明）" ;;
 esac
