@@ -29,6 +29,14 @@ public class getDataTaker extends Taker {
         return ok;
     }
 
+    /** broker 自己發起、但這個「來源/查詢」在下層節點：要派下去，不能在這台執行 */
+    @Override
+    public boolean needsDispatch(Map<String, Object> localResource) {
+        Map<String, Object> req = getRequestInformation();
+        return req != null && req.get("source") instanceof String s && req.get("query") instanceof String q
+                && !hasQuery(localResource, s, q);
+    }
+
     public static boolean hasQuery(Map<String, Object> resource, String source, String query) {
         return resource != null && resource.get("dataSource") instanceof List<?> l
                 && l.contains(DataSourceConfig.resource(source, query));

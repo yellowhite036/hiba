@@ -413,7 +413,18 @@ public class App {
                 .addKeyValue("requestName", requestName)
                 .log("sendRequest: Taker canHandleRequest check");
 
-        if (canHandleLocally) {
+        // 這台是 broker：「這一層能處理」不代表這台本身有資源。服務說要派下去時，把請求送進自己的請求佇列，
+        // 走跟別台送來的請求一樣的流程（發起憑據、Validator 授權、派送、合併），不直接在本機執行
+        boolean dispatchViaSelf = canHandleLocally && !resourceList.isEmpty()
+                && taker.needsDispatch(new HashMap<>(localResource));
+        if (dispatchViaSelf) {
+            logger.atInfo()
+                    .addKeyValue("requestId", requestId)
+                    .log("{} is in this tier but not on this node: dispatching through this broker's request queue",
+                            serviceName);
+        }
+
+        if (canHandleLocally && !dispatchViaSelf) {
             logger.atDebug()
                     .addKeyValue("requestId", requestId)
                     .addKeyValue("requestName", requestName)
@@ -476,7 +487,7 @@ public class App {
             return;
         }
 
-        if (!hasBroker) {
+        if (!hasBroker && !dispatchViaSelf) {
             logger.atError()
                     .addKeyValue("requestId", requestId)
                     .addKeyValue("requestName", requestName)
@@ -501,7 +512,9 @@ public class App {
         // Use CompletableFuture instead of AtomicReference for async handling
         CompletableFuture<RegisteResponse> registeResponseFuture = new CompletableFuture<>();
 
-        String brokerHost = ((InetSocketAddress) network.getBrokerChannel().remoteAddress()).getHostString();
+        String brokerHost = dispatchViaSelf
+                ? network.getLocal().getValue()
+                : ((InetSocketAddress) network.getBrokerChannel().remoteAddress()).getHostString();
         logger.atDebug()
                 .addKeyValue("requestId", requestId)
                 .addKeyValue("brokerHost", brokerHost)
@@ -512,7 +525,8 @@ public class App {
                 .addKeyValue("brokerHost", brokerHost)
                 .log("brokerHost determined");
 
-        if (MulticastController.getMode().equals("isBroker")) {
+        // 送給自己時不把自己加進 brokerRoute：結果會直接回到這台的等待連線，不用再往下轉
+        if (MulticastController.getMode().equals("isBroker") && !dispatchViaSelf) {
             logger.atDebug()
                     .addKeyValue("requestId", requestId)
                     .addKeyValue("requestName", requestName)
