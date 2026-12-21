@@ -65,6 +65,19 @@ public class getFileTaker extends Taker {
     }
 
     /**
+     * broker 自己發起、但檔案只在下層節點：要派下去，不能在這台執行（這台本身沒有這個檔）。
+     * 這台自己有就維持在本機執行。
+     */
+    @Override
+    public boolean needsDispatch(Map<String, Object> localResource) {
+        Map<String, Object> req = getRequestInformation();
+        if (req == null || !(req.get("fileName") instanceof String name) || name.isEmpty()) {
+            return false;
+        }
+        return !(localResource != null && localResource.get("fileName") instanceof List<?> l && l.contains(name));
+    }
+
+    /**
      * Constructor with ServiceConfiguration
      */
     public getFileTaker(ServiceConfiguration config) {
