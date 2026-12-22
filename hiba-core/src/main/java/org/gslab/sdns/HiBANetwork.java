@@ -185,7 +185,6 @@ public class HiBANetwork implements SdnNetwork {
     // 節點狀態報告用：broker 每 NODE_REPORT_INTERVAL_SEC 秒向 accounting server 報告自己與下層節點
     private static final int NODE_REPORT_INTERVAL_SEC = 5;
     private static final int RESOURCE_SUMMARY_MAX_KEYS = 12;
-    private static final int RESOURCE_SUMMARY_MAX_CHARS = 120;
     private volatile Supplier<Map<String, Object>> localResourceSource = Map::of;
     private volatile Function<String, Map<String, Object>> nodeResourceSource = name -> null;
     private volatile String localEkFingerprint = null;
@@ -1820,24 +1819,7 @@ public class HiBANetwork implements SdnNetwork {
 
     /** 把資源資料縮成少量「鍵 → 短字串」，避免報告過大 */
     private static Map<String, String> summarizeResources(Map<String, Object> resource) {
-        Map<String, String> summary = new HashMap<>();
-        if (resource == null) {
-            return summary;
-        }
-        for (Map.Entry<String, Object> e : new HashMap<>(resource).entrySet()) {
-            if (summary.size() >= RESOURCE_SUMMARY_MAX_KEYS) {
-                break;
-            }
-            if (e.getKey() == null || e.getValue() == null) {
-                continue;
-            }
-            String value = String.valueOf(e.getValue());
-            if (value.length() > RESOURCE_SUMMARY_MAX_CHARS) {
-                value = value.substring(0, RESOURCE_SUMMARY_MAX_CHARS) + "…";
-            }
-            summary.put(e.getKey(), value);
-        }
-        return summary;
+        return org.gslab.status.ResourceSummary.of(resource, RESOURCE_SUMMARY_MAX_KEYS);
     }
 
     /**

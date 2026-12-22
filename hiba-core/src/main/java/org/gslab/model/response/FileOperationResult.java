@@ -152,6 +152,8 @@ public class FileOperationResult implements Serializable {
         private final Long timestamp;
         private final Map<String, Object> metadata;
         private final String errorMessage;
+        /** 發起節點收到檔案後的驗證結果（雜湊、鏈上紀錄、資訊比對）；沒有驗證時為 null */
+        private final Map<String, Object> verification;
 
         private FileInfo(FileInfoBuilder builder) {
             this.fileId = builder.fileId;
@@ -166,6 +168,11 @@ public class FileOperationResult implements Serializable {
             this.timestamp = builder.timestamp;
             this.metadata = builder.metadata;
             this.errorMessage = builder.errorMessage;
+            this.verification = builder.verification;
+        }
+
+        public Map<String, Object> getVerification() {
+            return verification;
         }
 
         public String getFileId() {
@@ -236,6 +243,9 @@ public class FileOperationResult implements Serializable {
             if (metadata != null && !metadata.isEmpty()) {
                 map.put("metadata", metadata);
             }
+            if (verification != null && !verification.isEmpty()) {
+                map.put("verification", verification);
+            }
 
             return map;
         }
@@ -257,6 +267,12 @@ public class FileOperationResult implements Serializable {
             private Long timestamp;
             private Map<String, Object> metadata;
             private String errorMessage;
+            private Map<String, Object> verification;
+
+            public FileInfoBuilder verification(Map<String, Object> verification) {
+                this.verification = verification;
+                return this;
+            }
 
             public FileInfoBuilder fileId(String fileId) {
                 this.fileId = fileId;

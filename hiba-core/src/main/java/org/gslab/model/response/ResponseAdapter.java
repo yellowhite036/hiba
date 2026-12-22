@@ -20,6 +20,21 @@ import org.gslab.model.response.UnifiedError.ErrorCode;
 public class ResponseAdapter {
 
     /**
+     * 把帶有驗證結果的 getFile transfers 放回回應：最外層和巢狀的 result 都要換
+     * （{@link #transformToFileOperation} 有巢狀 result 時讀巢狀的那份）。
+     */
+    @SuppressWarnings("unchecked")
+    public static void attachVerifiedTransfers(
+            Map<String, Object> response, List<Map<String, Object>> verifiedTransfers) {
+        response.put("transfers", verifiedTransfers);
+        if (response.get("result") instanceof Map<?, ?> nested && nested.containsKey("transfers")) {
+            Map<String, Object> copy = new HashMap<>((Map<String, Object>) nested);
+            copy.put("transfers", verifiedTransfers);
+            response.put("result", copy);
+        }
+    }
+
+    /**
      * Transform legacy service result to FileOperationResult.
      * Detects service type and applies appropriate conversion.
      */
@@ -152,6 +167,8 @@ public class ResponseAdapter {
 
         // Handle transfers array
         List<Map<String, Object>> transfers = (List<Map<String, Object>>) result.get("transfers");
+        int verifiedFiles = 0;
+        boolean anyVerification = false;
         if (transfers != null) {
             for (Map<String, Object> transfer : transfers) {
                 Object fileMetadataObj = transfer.get("fileMetadata");
@@ -182,6 +199,15 @@ public class ResponseAdapter {
                     fileBuilder.metadata(fileMetadata);
                 }
 
+                // 發起節點收到檔案後的驗證結果（App.verifyGetFileResponse 寫入）
+                if (transfer.get("verification") instanceof Map<?, ?> v) {
+                    anyVerification = true;
+                    fileBuilder.verification((Map<String, Object>) v);
+                    if (Boolean.TRUE.equals(v.get("verified"))) {
+                        verifiedFiles++;
+                    }
+                }
+
                 builder.addFile(fileBuilder.build());
             }
         }
@@ -206,15 +232,22 @@ public class ResponseAdapter {
             builder.totalFiles(totalFiles);
         }
 
-        // Add metadata availability info
-        Boolean metadataAvailable = (Boolean) result.get("metadataAvailable");
-        if (metadataAvailable != null) {
-            builder.metadata("metadataAvailable", metadataAvailable);
-        }
+        if (anyVerification) {
+            // 有驗證結果時以它為準：通過「雜湊＋鏈上紀錄＋資訊比對」的檔案數。
+            // 舊欄位 metadataConsistentCount／metadataAvailable 原本看 blockchainTxHash（已不存在），永遠是 0／false
+            builder.metadata("verifiedCount", verifiedFiles);
+            builder.metadata("metadataConsistentCount", verifiedFiles);
+            builder.metadata("metadataAvailable", verifiedFiles > 0);
+        } else {
+            Boolean metadataAvailable = (Boolean) result.get("metadataAvailable");
+            if (metadataAvailable != null) {
+                builder.metadata("metadataAvailable", metadataAvailable);
+            }
 
-        Integer metadataConsistentCount = getIntValue(result, "metadataConsistentCount");
-        if (metadataConsistentCount != null) {
-            builder.metadata("metadataConsistentCount", metadataConsistentCount);
+            Integer metadataConsistentCount = getIntValue(result, "metadataConsistentCount");
+            if (metadataConsistentCount != null) {
+                builder.metadata("metadataConsistentCount", metadataConsistentCount);
+            }
         }
 
         return builder.build();

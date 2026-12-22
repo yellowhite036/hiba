@@ -49,6 +49,9 @@
 #   gov-ui <節點> [本機埠]          用網頁提案、投票：開一條 SSH 通道到該節點的 8092（預設本機埠 18092），
 #                                 瀏覽器開 http://localhost:<埠>/gov；按 Ctrl+C 關閉通道。
 #                                 不經通道直接開 http://<節點IP>:8092/gov 只能看、不能投票
+#   files-ui <節點> [本機埠]        用網頁讀檔：開一條 SSH 通道到該節點的 8092（預設本機埠 18094），
+#                                 瀏覽器開 http://localhost:<埠>/files，由該節點發起 getFile、看驗證結果和讀檔紀錄；
+#                                 按 Ctrl+C 關閉通道。直接開 http://<節點IP>:8092/files 只能看紀錄、不能讀檔
 #   erp-ui [節點] [本機埠]          模擬 ERP 網頁（預設 205、本機埠 18190）：把 deploy/erp_sim 的程式送到該節點
 #                                 ~/erp_sim、在那裡啟動網頁服務（只聽 127.0.0.1:8190），開 SSH 通道，
 #                                 瀏覽器開 http://localhost:<埠>/；按 Ctrl+C 關閉通道並停止服務
@@ -576,6 +579,22 @@ cmd_gov() {
     for_nodes "$nodes" _gov
 }
 
+cmd_files_ui() {  # files-ui <節點> [本機埠]：SSH 通道 → 這台的 /files 網頁可以讀檔（節點只接受本機送的任務）
+    [ $# -ge 1 ] || die "用法：files-ui <節點> [本機埠]"
+    local n="$1" port="${2:-18094}"
+    [ -n "${N_TARGET[$n]:-}" ] && [ "$n" != pi ] || die "清單裡沒有節點「$n」（$CONF）"
+    [[ "$port" =~ ^[0-9]+$ ]] && [ "$port" -ge 1024 ] && [ "$port" -le 65535 ] || die "本機埠要是 1024–65535"
+    local url="http://localhost:$port/files"
+    echo "開啟 SSH 通道：本機 127.0.0.1:$port → $n 的 localhost:8092"
+    echo "瀏覽器開 $url （由 $n 發起讀檔）；按 Ctrl+C 關閉通道"
+    if command -v cmd.exe >/dev/null 2>&1; then
+        (sleep 3; cmd.exe //c start "" "$url" >/dev/null 2>&1) &
+    fi
+    trap 'echo; echo "通道已關閉"; exit 0' INT
+    on "$n" -N -o ExitOnForwardFailure=yes -L "127.0.0.1:$port:localhost:8092" -- \
+        || die "通道開不起來（埠 $port 被占用就換一個：files-ui $n <埠>）"
+}
+
 cmd_gov_ui() {  # gov-ui <節點> [本機埠]：SSH 通道 → 這台的 /gov 網頁可以提案、投票（節點只接受本機來的投票）
     [ $# -ge 1 ] || die "用法：gov-ui <節點> [本機埠]"
     local n="$1" port="${2:-18092}"
@@ -887,6 +906,7 @@ case "$sub" in
     admin) cmd_admin "$@" ;;
     gov) cmd_gov "$@" ;;
     gov-ui) cmd_gov_ui "$@" ;;
+    files-ui) cmd_files_ui "$@" ;;
     erp-ui) cmd_erp_ui "$@" ;;
     erp-lan) cmd_erp_lan "$@" ;;
     factory) cmd_factory "$@" ;;

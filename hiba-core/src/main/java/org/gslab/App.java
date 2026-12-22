@@ -392,7 +392,8 @@ public class App {
             failureResult.setState(false);
             failureResult.setSuccess(false);
             failureResult.setErrorMessage("Service not found: " + serviceName);
-            outputResponse(requestName, requestId, TaskDataAdapter.taskResultToMap(failureResult));
+            outputResponse(
+                    requestName, requestId, TaskDataAdapter.taskResultToMap(failureResult), taskRequest.getFileName());
             return;
         }
 
@@ -482,7 +483,8 @@ public class App {
                 failureResult.setState(false);
                 failureResult.setSuccess(false);
                 failureResult.setErrorMessage("Local execution failed: " + e.getMessage());
-                outputResponse(requestName, requestId, TaskDataAdapter.taskResultToMap(failureResult));
+                outputResponse(
+                    requestName, requestId, TaskDataAdapter.taskResultToMap(failureResult), taskRequest.getFileName());
             }
             return;
         }
@@ -496,7 +498,8 @@ public class App {
             failureResult.setState(false);
             failureResult.setSuccess(false);
             failureResult.setErrorMessage("Cannot handle locally and no upstream broker.");
-            outputResponse(requestName, requestId, TaskDataAdapter.taskResultToMap(failureResult));
+            outputResponse(
+                    requestName, requestId, TaskDataAdapter.taskResultToMap(failureResult), taskRequest.getFileName());
             return;
         }
 
@@ -601,7 +604,8 @@ public class App {
             failureResult.setState(false);
             failureResult.setSuccess(false);
             failureResult.setErrorMessage("Timeout waiting for RegisteResponse from broker (10 seconds).");
-            outputResponse(requestName, requestId, TaskDataAdapter.taskResultToMap(failureResult));
+            outputResponse(
+                    requestName, requestId, TaskDataAdapter.taskResultToMap(failureResult), taskRequest.getFileName());
             return;
         } catch (Exception e) {
             logger.atError()
@@ -613,7 +617,8 @@ public class App {
             failureResult.setState(false);
             failureResult.setSuccess(false);
             failureResult.setErrorMessage("Error receiving RegisteResponse: " + e.getMessage());
-            outputResponse(requestName, requestId, TaskDataAdapter.taskResultToMap(failureResult));
+            outputResponse(
+                    requestName, requestId, TaskDataAdapter.taskResultToMap(failureResult), taskRequest.getFileName());
             return;
         }
         if (response.isSuccess()) {
@@ -686,7 +691,8 @@ public class App {
                 failureResult.setState(false);
                 failureResult.setSuccess(false);
                 failureResult.setErrorMessage("Timeout waiting for RequestFinishMessage after 30 seconds");
-                outputResponse(requestName, requestId, TaskDataAdapter.taskResultToMap(failureResult));
+                outputResponse(
+                    requestName, requestId, TaskDataAdapter.taskResultToMap(failureResult), taskRequest.getFileName());
             } catch (Exception e) {
                 String error = errorMessage.get() != null ? errorMessage.get() : e.getMessage();
                 logger.atError()
@@ -699,7 +705,8 @@ public class App {
                 failureResult.setState(false);
                 failureResult.setSuccess(false);
                 failureResult.setErrorMessage(error);
-                outputResponse(requestName, requestId, TaskDataAdapter.taskResultToMap(failureResult));
+                outputResponse(
+                    requestName, requestId, TaskDataAdapter.taskResultToMap(failureResult), taskRequest.getFileName());
             }
 
         } else {
@@ -713,7 +720,8 @@ public class App {
             failureResult.setSuccess(false);
             failureResult.setErrorMessage(
                     "Registration with broker failed. Broker info: " + response.getHandleBrokerHost());
-            outputResponse(requestName, requestId, TaskDataAdapter.taskResultToMap(failureResult));
+            outputResponse(
+                    requestName, requestId, TaskDataAdapter.taskResultToMap(failureResult), taskRequest.getFileName());
         }
 
         logger.atDebug()
@@ -723,6 +731,12 @@ public class App {
     }
 
     public void outputResponse(String requestName, RequestId requestId, Map<String, Object> responseMsg) {
+        outputResponse(requestName, requestId, responseMsg, null);
+    }
+
+    /** @param fileName 請求的檔名：失敗的結果裡沒有，補進存檔（讀檔紀錄用），不影響 HTTP 回應 */
+    private void outputResponse(
+            String requestName, RequestId requestId, Map<String, Object> responseMsg, String fileName) {
         try {
             Map<String, Object> upperBrokerResponse = new HashMap<>(responseMsg);
 
@@ -777,7 +791,11 @@ public class App {
                     .addKeyValue("responsePath", responsePath.toString())
                     .log("Writing response to file");
 
-            JsonFileUtil.WriteFile(new JSONObject(upperBrokerResponse), new File(responsePath.toString()));
+            JSONObject saved = new JSONObject(upperBrokerResponse);
+            if (fileName != null && !saved.has("fileName")) {
+                saved.put("fileName", fileName);
+            }
+            JsonFileUtil.WriteFile(saved, new File(responsePath.toString()));
 
             // 通知HTTP請求監聽器
             notifyHttpRequestListeners(requestId, upperBrokerResponse);
@@ -823,8 +841,14 @@ public class App {
             }
 
             boolean allVerificationsPassed = true;
+            // 每個檔案的驗證結果寫進回應（transfers[].verification），HTTP 回應的 files[].verification 會帶出去
+            List<Map<String, Object>> verifiedTransfers = new ArrayList<>();
 
-            for (Map<String, Object> transfer : transfers) {
+            for (Map<String, Object> original : transfers) {
+                Map<String, Object> transfer = new HashMap<>(original);
+                Map<String, Object> verification = new java.util.LinkedHashMap<>();
+                transfer.put("verification", verification);
+                verifiedTransfers.add(transfer);
                 String fileName = (String) transfer.get("fileName");
                 String targetPath = (String) transfer.get("targetPath");
 
@@ -838,7 +862,7 @@ public class App {
                             .log("Verifying received file");
 
                     // 執行單個檔案驗證
-                    boolean singleFileResult = performSingleFileVerification(transfer, receivedFile);
+                    boolean singleFileResult = performSingleFileVerification(transfer, receivedFile, verification);
                     if (!singleFileResult) {
                         allVerificationsPassed = false;
                     }
@@ -846,10 +870,14 @@ public class App {
                     logger.atError()
                             .addKeyValue("transfer", transfer)
                             .log("Missing fileName or targetPath in transfer data");
+                    verification.put("verified", false);
+                    verification.put("result", "ERROR");
+                    verification.put("error", "Missing fileName or targetPath in transfer data");
                     allVerificationsPassed = false;
                 }
             }
 
+            org.gslab.model.response.ResponseAdapter.attachVerifiedTransfers(upperBrokerResponse, verifiedTransfers);
             return allVerificationsPassed;
 
         } catch (Exception e) {
@@ -863,9 +891,12 @@ public class App {
      *
      * @param transfer     Transfer information from upperBrokerResponse
      * @param receivedFile The received file
+     * @param v            filled with the verification result (verified, result, hashMatch, chainRecord, ...)
      * @return true if verification passes, false otherwise
      */
-    private boolean performSingleFileVerification(Map<String, Object> transfer, File receivedFile) {
+    private boolean performSingleFileVerification(
+            Map<String, Object> transfer, File receivedFile, Map<String, Object> v) {
+        v.put("verified", false);
         try {
             String fileName = (String) transfer.get("fileName");
             String expectedFileHash = (String) transfer.get("fileHash");
@@ -879,6 +910,7 @@ public class App {
             logger.atInfo().log("========================================");
 
             if (!receivedFile.exists()) {
+                v.put("result", "FILE_MISSING");
                 logger.atError().log("Stage 1 FAILED: File does not exist");
                 logger.atError().log("  → fileName: {}", fileName);
                 logger.atError().log("  → filePath: {}", receivedFile.getAbsolutePath());
@@ -889,6 +921,8 @@ public class App {
             FileMetadata localMetadata =
                     fileProtectionService.createFileMetadata(receivedFile, tpmService.getEKFingerprint());
             String actualFileHash = localMetadata.getFileHash();
+            v.put("expectedHash", expectedFileHash);
+            v.put("actualHash", actualFileHash);
 
             logger.atInfo().log("Local file metadata computed:");
             logger.atInfo().log("  → fileName:   {}", localMetadata.getFileName());
@@ -910,13 +944,15 @@ public class App {
             logger.atInfo().log("[VERIFICATION] Stage 2: Hash Comparison");
             logger.atInfo().log("========================================");
 
-            boolean hashMatch = expectedFileHash.equals(actualFileHash);
+            boolean hashMatch = java.util.Objects.equals(expectedFileHash, actualFileHash);
+            v.put("hashMatch", hashMatch);
             logger.atInfo().log("Hash comparison:");
             logger.atInfo().log("  → expectedHash: {}", expectedFileHash);
             logger.atInfo().log("  → actualHash:   {}", actualFileHash);
             logger.atInfo().log("  → match: {}", hashMatch ? "✓ PASSED" : "✗ FAILED");
 
             if (!hashMatch) {
+                v.put("result", "HASH_MISMATCH");
                 logger.atError().log("Stage 2 FAILED: File hash mismatch - file may be corrupted or tampered");
                 logger.atError().log("  → fileName:     {}", fileName);
                 logger.atError().log("  → expectedHash: {}", expectedFileHash);
@@ -938,6 +974,11 @@ public class App {
                     fileProtectionService.findFileMetadataByFileHashFromBlockchain(actualFileHash);
 
             boolean blockchainRecordFound = bcMetadataOpt.isPresent();
+            v.put("chainRecord", blockchainRecordFound);
+            bcMetadataOpt.ifPresent(bc -> {
+                v.put("chainUploader", bc.getUploader());
+                v.put("chainUploadTime", String.valueOf(bc.getUploadTime()));
+            });
             logger.atInfo().log("Blockchain query result:");
             logger.atInfo().log("  → found: {}", blockchainRecordFound ? "✓ YES" : "✗ NO");
 
@@ -1006,6 +1047,11 @@ public class App {
             logger.atInfo().log("[VERIFICATION] Final Verdict");
             logger.atInfo().log("========================================");
 
+            v.put("metadataMatch", metadataMatch);
+            boolean verified = hashMatch && blockchainRecordFound && metadataMatch;
+            v.put("verified", verified);
+            v.put("result", verified ? "VERIFIED" : !blockchainRecordFound ? "NO_CHAIN_RECORD" : "METADATA_MISMATCH");
+
             logger.atInfo().log("Verification summary:");
             logger.atInfo().log("  → Hash Match:             {}", hashMatch ? "✓ PASSED" : "✗ FAILED");
             logger.atInfo().log("  → Blockchain Record Found: {}", blockchainRecordFound ? "✓ YES" : "✗ NO");
@@ -1036,6 +1082,9 @@ public class App {
             return true;
 
         } catch (Exception e) {
+            v.put("verified", false);
+            v.put("result", "ERROR");
+            v.put("error", String.valueOf(e.getMessage()));
             logger.atError().setCause(e).log("File verification error");
             return false;
         }

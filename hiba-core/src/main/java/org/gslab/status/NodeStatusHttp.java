@@ -71,6 +71,13 @@ public final class NodeStatusHttp {
     private static final String BESU_PAGE_RESOURCE = "/web/besu.html";
     private static final String TOPOLOGY_PAGE_RESOURCE = "/web/topology.html";
     private static final String GOV_PAGE_RESOURCE = "/web/gov.html";
+    private static final String FILES_PAGE_RESOURCE = "/web/files.html";
+    /** 讀檔紀錄要讀很多小檔，不在 Netty 的執行緒做 */
+    private static final ExecutorService READS_EXECUTOR = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "read-history");
+        t.setDaemon(true);
+        return t;
+    });
     /** 提案、投票必須帶這個標頭：瀏覽器跨網站送不出自訂標頭（會先 preflight，這裡不回 CORS） */
     static final String GOV_HEADER = "X-HiBA-Gov";
     private static final String NODE_PATH_PREFIX = "/api/nodes/";
@@ -120,6 +127,36 @@ public final class NodeStatusHttp {
         if (HttpMethod.GET.equals(request.method()) && ("/gov".equals(path) || "/gov/".equals(path))) {
             // 治理投票網頁：每台都提供，顯示這台的投票身分；按鈕只在本機連線（或 SSH 通道）時可用
             sendHtml(ctx, GOV_PAGE_RESOURCE);
+            return true;
+        }
+        if (HttpMethod.GET.equals(request.method()) && ("/files".equals(path) || "/files/".equals(path))) {
+            // 讀檔網頁：每台都提供。可以讀的檔案來自 /api/nodes，紀錄來自這台的 /api/reads；
+            // 讀檔按鈕送一般的 getFile 任務（POST /），只有本機連線（或 SSH 通道：hiba_ctl.sh files-ui）才會被接受
+            sendHtml(ctx, FILES_PAGE_RESOURCE);
+            return true;
+        }
+        if (HttpMethod.GET.equals(request.method()) && "/api/reads".equals(path)) {
+            int limit = 30;
+            List<String> l = new QueryStringDecoder(request.uri()).parameters().get("limit");
+            if (l != null && !l.isEmpty()) {
+                try {
+                    limit = Integer.parseInt(l.get(0));
+                } catch (NumberFormatException ignored) {
+                    // 用預設值
+                }
+            }
+            int n = limit;
+            READS_EXECUTOR.execute(() -> {
+                JSONObject out;
+                try {
+                    out = ReadHistory.list(new File("./response"), n);
+                    out.put("node", String.valueOf(HiBAInitial.nodeName));
+                } catch (RuntimeException e) {
+                    out = new JSONObject().put("error", String.valueOf(e.getMessage()));
+                }
+                send(ctx, HttpResponseStatus.OK, "application/json; charset=UTF-8",
+                        out.toString().getBytes(StandardCharsets.UTF_8));
+            });
             return true;
         }
         if (HttpMethod.GET.equals(request.method()) && ("/besu".equals(path) || "/besu/".equals(path))) {
