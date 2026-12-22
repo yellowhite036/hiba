@@ -111,6 +111,10 @@
   .readrow { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 0 4px; }
   .readrow input { min-height: 38px; padding: 0 10px; border-radius: var(--radius-sm); border: 1px solid var(--border-strong);
     background: var(--surface); color: var(--text); font: inherit; font-size: 15px; min-width: 240px; }
+  .datatbl { max-height: 520px; overflow: auto; margin: 8px 0; font-weight: 400; }
+  .datatbl th { position: sticky; top: 0; background: var(--surface); }
+  .datatbl td.long { white-space: normal; min-width: 260px; max-width: 420px; overflow-wrap: anywhere; }
+  pre.raw { white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.5 var(--mono); margin: 8px 0; max-height: 520px; overflow: auto; }
 </style>
 </head>
 <body>
@@ -156,8 +160,27 @@
     </div>
   </section>
 
+  <section class="panel" aria-labelledby="h-data">
+    <div class="panel-h"><h2 id="h-data">可以讀的資料</h2><span class="muted small">各節點的系統開放的查詢（來源/查詢），讀到的是當下的資料；點一下就由這台讀取</span></div>
+    <div class="panel-b">
+      <div class="tbl-wrap">
+        <table>
+          <thead><tr><th>節點</th><th>狀態</th><th>查詢</th></tr></thead>
+          <tbody id="avail-data"><tr><td colspan="3" class="muted">載入中…</td></tr></tbody>
+        </table>
+      </div>
+      <form class="readrow" id="dataform">
+        <label for="dq" class="muted small">或輸入查詢</label>
+        <input id="dq" autocomplete="off" placeholder="來源/查詢" required>
+        <label for="dp" class="muted small">條件（選填）</label>
+        <input id="dp" autocomplete="off" placeholder="名稱=值，多個用空格分開">
+        <button class="btn primary" type="submit" id="databtn">讀取</button>
+      </form>
+    </div>
+  </section>
+
   <section class="panel" aria-labelledby="h-result" id="resultpanel" hidden>
-    <div class="panel-h"><h2 id="h-result">這次讀檔的結果</h2><span class="muted small" id="result-sub"></span></div>
+    <div class="panel-h"><h2 id="h-result">這次讀取的結果</h2><span class="muted small" id="result-sub"></span></div>
     <div class="panel-b" id="result" aria-live="polite"></div>
   </section>
 
@@ -313,8 +336,17 @@ async function loadAvail() {
         : '<span class="muted small">沒有分享檔案</span>';
       return `<tr><td>${esc(n.name)}${n.name === me ? ' <span class="badge b-plain">這台</span>' : ""}</td><td>${status}</td><td class="wrap">${list}</td></tr>`;
     }).join("") || '<tr><td colspan="3" class="muted">沒有節點資料</td></tr>';
+    $("avail-data").innerHTML = nodes.map((n) => {
+      const { files: queries, more } = parseFiles((n.resources || {}).dataSource);
+      if (!queries.length) return "";
+      const on = n.status === "online";
+      const title = !LOCAL ? "要透過 SSH 通道開這個頁面才能讀取" : on ? "由這台讀取" : "節點離線，現在讀不到";
+      return `<tr><td>${esc(n.name)}${n.name === me ? ' <span class="badge b-plain">這台</span>' : ""}</td>
+        <td>${on ? '<span class="badge b-ok">在線</span>' : '<span class="badge b-plain">離線</span>'}</td>
+        <td class="wrap"><div class="filelist">${queries.map((q) => `<button class="btn sm" type="button" data-q="${esc(q)}" ${LOCAL && on ? "" : "disabled"} title="${title}">${esc(q)}</button>`).join("")}${more ? '<span class="muted small">…還有更多，請直接輸入</span>' : ""}</div></td></tr>`;
+    }).join("") || '<tr><td colspan="3" class="muted">沒有節點開放資料查詢</td></tr>';
   } catch (e) {
-    $("avail").innerHTML = `<tr><td colspan="3" class="muted">讀不到節點狀態：${esc(e.message)}</td></tr>`;
+    $("avail").innerHTML = $("avail-data").innerHTML = `<tr><td colspan="3" class="muted">讀不到節點狀態：${esc(e.message)}</td></tr>`;
   }
 }
 
@@ -328,11 +360,122 @@ $("readform").addEventListener("submit", (ev) => {
   if (f) readFile(f);
 });
 
+$("avail-data").addEventListener("click", (ev) => {
+  const b = ev.target.closest("button[data-q]");
+  if (!b || b.disabled) return;
+  if (needs[b.dataset.q]) askParams(b.dataset.q, {}); // 之前讀過，知道要填什麼
+  else readData(b.dataset.q, {});
+});
+$("dataform").addEventListener("submit", (ev) => {
+  ev.preventDefault();
+  const q = $("dq").value.trim();
+  const params = {};
+  for (const kv of $("dp").value.trim().split(/\s+/).filter(Boolean)) {
+    const i = kv.indexOf("=");
+    if (i < 1) { showResult(q, `<div class="banner err">條件要寫成 名稱=值：${esc(kv)}</div>`); return; }
+    params[kv.slice(0, i)] = kv.slice(i + 1);
+  }
+  readData(q, params);
+});
+$("result").addEventListener("submit", (ev) => {
+  const f = ev.target.closest("form[data-q]");
+  if (!f) return;
+  ev.preventDefault();
+  readData(f.dataset.q, Object.fromEntries([...new FormData(f)].map(([k, v]) => [k, v.trim()])));
+});
+
+function showResult(sub, html) {
+  $("resultpanel").hidden = false;
+  $("result-sub").textContent = sub;
+  $("result").innerHTML = html;
+}
+
+/** 查詢 → 必填條件的名稱。節點狀態只有查詢名稱，條件是第一次讀的時候從錯誤訊息知道的 */
+const needs = {};
+function askParams(q, filled) {
+  showResult(q, `<p class="muted">這個查詢要先填條件：</p><form class="readrow" data-q="${esc(q)}">${needs[q].map((p) =>
+    `<label class="muted small" for="p-${esc(p)}">${esc(p)}</label><input id="p-${esc(p)}" name="${esc(p)}" value="${esc(filled[p] || "")}" autocomplete="off" required>`).join("")}<button class="btn primary" type="submit">讀取</button></form>`);
+  $("result").querySelector("input").focus();
+}
+
+const MAX_ROWS = 200;
+const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+function cell(v) {
+  if (v === null || v === undefined || v === "") return '<span class="muted">–</span>';
+  return esc(typeof v === "object" ? JSON.stringify(v) : v);
+}
+/** 任何系統的 JSON 都能顯示：物件陣列 → 表格，物件 → 欄位清單（裡面的陣列再畫成表格），其他 → 原文 */
+function dataView(v) {
+  if (Array.isArray(v) && v.length && v.every(isObj)) {
+    const cols = [...new Set(v.flatMap((r) => Object.keys(r)))];
+    const num = new Set(cols.filter((c) => v.every((r) => r[c] == null || typeof r[c] === "number")));
+    const cls = (c) => (num.has(c) ? ' class="num"' : "");
+    return `<div class="datatbl"><table><thead><tr>${cols.map((c) => `<th${cls(c)}>${esc(c)}</th>`).join("")}</tr></thead>
+      <tbody>${v.slice(0, MAX_ROWS).map((r) => `<tr>${cols.map((c) => `<td${cls(c) || (cell(r[c]).length > 40 && r[c] ? ' class="long"' : "")}>${cell(r[c])}</td>`).join("")}</tr>`).join("")}</tbody></table></div>
+      ${v.length > MAX_ROWS ? `<p class="muted small">共 ${v.length} 筆，只顯示前 ${MAX_ROWS} 筆</p>` : ""}`;
+  }
+  if (Array.isArray(v) && !v.length) return '<p class="muted">沒有資料（0 筆）</p>';
+  if (isObj(v)) {
+    const tables = Object.entries(v).filter(([, x]) => Array.isArray(x) && x.length && x.every(isObj));
+    const rest = Object.entries(v).filter(([k]) => !tables.some(([t]) => t === k));
+    return `<dl class="kv">${rest.map(([k, x]) => `<dt>${esc(k)}</dt><dd>${cell(x)}</dd>`).join("")}</dl>`
+      + tables.map(([k, x]) => `<p class="small muted">${esc(k)}（${x.length} 筆）</p>${dataView(x)}`).join("");
+  }
+  return `<pre class="raw">${esc(typeof v === "string" ? v : JSON.stringify(v, null, 2))}</pre>`;
+}
+
+async function readData(q, params) {
+  if (!LOCAL || busy) return;
+  const i = q.indexOf("/");
+  if (i < 1 || i === q.length - 1) { showResult(q, '<div class="banner err">查詢要寫成 來源/查詢</div>'); return; }
+  busy = true;
+  $("readbtn").disabled = $("databtn").disabled = true;
+  const cond = Object.entries(params).map(([k, v]) => `${k}=${v}`).join(" ");
+  const sub = cond ? `${q}　${cond}` : q;
+  showResult(sub, `<p class="muted">正在讀取 <span class="mono">${esc(q)}</span>：經 broker 派送、收集 Validator 簽章、讀取來源系統…</p>`);
+  try {
+    const req = { serviceName: "getData", requestName: "getData", source: q.slice(0, i), query: q.slice(i + 1) };
+    if (cond) req.params = params;
+    const r = await fetch("/", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(req) });
+    const d = await r.json();
+    if (!d.success) {
+      const err = d.error ? (d.error.message || JSON.stringify(d.error)) : "沒有錯誤訊息";
+      const m = /needs parameter ([A-Za-z][A-Za-z0-9_]*)/.exec(err);
+      if (m) {
+        needs[q] = [...new Set([...(needs[q] || []), m[1]])];
+        askParams(q, params);
+        return;
+      }
+      showResult(sub, `<p>${okBadge(false)}</p><div class="filecard"><dl class="kv"><dt>錯誤</dt><dd>${esc(err)}</dd>${d.error && d.error.code ? `<dt>代碼</dt><dd class="mono">${esc(d.error.code)}</dd>` : ""}</dl></div>`);
+      return;
+    }
+    const x = d.data || {};
+    let v = x.json;
+    try { v = JSON.parse(x.body); } catch (e) { if (v === undefined) v = x.body; } // body 保留來源的欄位順序
+    const hash = x.verified
+      ? '<span class="badge b-ok" title="收到的內容和來源節點算的雜湊相同（這個雜湊沒有記到鏈上）">✓ 雜湊吻合</span>'
+      : '<span class="badge b-bad">✗ 雜湊不吻合</span>';
+    showResult(sub, `<p>${okBadge(true)} ${hash}</p>
+      <div class="filecard"><dl class="kv">
+        <dt>來源節點</dt><dd>${esc(x.node || "–")}</dd>
+        <dt>讀取時間</dt><dd>${esc(x.fetchedAt ? fmtTime(Date.parse(x.fetchedAt)) : "–")}</dd>
+        ${x.rows != null ? `<dt>筆數</dt><dd>${esc(x.rows)}</dd>` : ""}
+        <dt>大小</dt><dd>${esc(x.bytes ?? "–")} bytes</dd>
+        <dt>雜湊</dt><dd class="mono">${esc(x.sha256 || "–")}</dd>
+      </dl></div>${dataView(v)}`);
+  } catch (e) {
+    showResult(sub, `<div class="banner err">讀取請求失敗：${esc(e.message)}</div>`);
+  } finally {
+    busy = false;
+    $("readbtn").disabled = $("databtn").disabled = !LOCAL;
+  }
+}
+
 let busy = false;
 async function readFile(name) {
   if (!LOCAL || busy) return;
   busy = true;
-  $("readbtn").disabled = true;
+  $("readbtn").disabled = $("databtn").disabled = true;
   $("resultpanel").hidden = false;
   $("result-sub").textContent = name;
   $("result").innerHTML = `<p class="muted">正在讀取 <span class="mono">${esc(name)}</span>：經 broker 派送、收集 Validator 簽章、傳檔、驗證…</p>`;
@@ -359,7 +502,7 @@ async function readFile(name) {
     $("result").innerHTML = `<div class="banner err">送不出讀檔請求：${esc(e.message)}</div>`;
   } finally {
     busy = false;
-    $("readbtn").disabled = !LOCAL;
+    $("readbtn").disabled = $("databtn").disabled = !LOCAL;
     loadReads();
   }
 }
@@ -367,9 +510,8 @@ async function readFile(name) {
 if (!LOCAL) {
   const b = $("banner");
   b.hidden = false;
-  b.innerHTML = "這個頁面是直接連到節點開的，只能看紀錄。節點只接受本機送出的讀檔請求，要讀檔請在電腦上執行 <code>hiba_ctl.sh files-ui &lt;節點&gt;</code>，用它開的網址操作。";
-  $("readbtn").disabled = true;
-  $("fname").disabled = true;
+  b.innerHTML = "這個頁面是直接連到節點開的，只能看紀錄。節點只接受本機送出的讀取請求，要讀檔案或資料請在電腦上執行 <code>hiba_ctl.sh files-ui &lt;節點&gt;</code>，用它開的網址操作。";
+  for (const id of ["readbtn", "fname", "databtn", "dq", "dp"]) $(id).disabled = true;
 }
 $("t-node-sub").textContent = LOCAL ? "本機／SSH 通道：可以讀檔" : "直接連線：只能看";
 $("reload").addEventListener("click", () => { loadReads(); loadAvail(); });

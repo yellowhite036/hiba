@@ -22,11 +22,12 @@ class ResourceSummaryTest {
     }
 
     @Test
-    @DisplayName("檔案清單的上限比其他欄位大；超過就截斷並以 … 結尾")
+    @DisplayName("檔案和資料查詢清單的上限比其他欄位大；超過就截斷並以 … 結尾")
     void limits() {
         List<String> many = IntStream.range(0, 200).mapToObj(i -> "file_" + i + ".txt").toList();
-        Map<String, String> s = ResourceSummary.of(Map.of("fileName", many, "other", many), 10);
+        Map<String, String> s = ResourceSummary.of(Map.of("fileName", many, "dataSource", many, "other", many), 10);
         assertThat(s.get("fileName")).hasSize(ResourceSummary.MAX_FILE_LIST_CHARS + 1).endsWith("…");
+        assertThat(s.get("dataSource")).isEqualTo(s.get("fileName"));
         assertThat(s.get("other")).hasSize(ResourceSummary.MAX_CHARS + 1).endsWith("…");
     }
 
