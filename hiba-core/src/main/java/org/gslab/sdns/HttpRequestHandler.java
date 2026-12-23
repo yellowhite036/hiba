@@ -847,8 +847,9 @@ public class HttpRequestHandler extends SimpleChannelInboundHandler<FullHttpRequ
                 : why != null && why.contains("has no data source")
                         || why != null && why.contains("has no query")
                         || why != null && why.startsWith("No node in reach")
-                        || why != null && why.contains("no upstream broker")
                 ? UnifiedError.ErrorCode.RESOURCE_NOT_FOUND
+                : why != null && why.contains("not connected to a broker")
+                ? UnifiedError.ErrorCode.NODE_UNREACHABLE
                 : why != null && why.contains("Unauthorized")
                         ? UnifiedError.ErrorCode.UNAUTHORIZED
                         : UnifiedError.ErrorCode.INTERNAL_ERROR;

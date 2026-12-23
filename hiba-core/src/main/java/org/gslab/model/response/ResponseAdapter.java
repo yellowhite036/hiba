@@ -398,6 +398,9 @@ public class ResponseAdapter {
     private static ErrorCode determineErrorCode(String errorMessage, Map<String, Object> result) {
         if (errorMessage != null) {
             String msg = errorMessage.toLowerCase();
+            // NoResource 的訊息後面接檔名／查詢名稱，要先判斷，免得被名稱裡的字誤導
+            if (msg.startsWith("file not found")) return ErrorCode.FILE_NOT_FOUND;
+            if (msg.startsWith("no node in reach")) return ErrorCode.RESOURCE_NOT_FOUND;
             if (msg.contains("timeout")) return ErrorCode.TIMEOUT;
             if (msg.contains("not found")) return ErrorCode.FILE_NOT_FOUND;
             if (msg.contains("checksum") || msg.contains("hash")) return ErrorCode.CHECKSUM_MISMATCH;

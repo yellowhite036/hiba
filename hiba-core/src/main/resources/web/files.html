@@ -222,6 +222,26 @@ function verdictBadge(v) {
 function okBadge(ok) {
   return ok ? '<span class="badge b-ok">✓ 成功</span>' : '<span class="badge b-bad">✗ 失敗</span>';
 }
+/** 常見的錯誤用中文說明；其他的照原文 */
+const ERRORS = [
+  [/^File not found: no online node shares (.*)$/, "找不到檔案「$1」：目前在線的節點都沒有分享它。請檢查檔名，或那台節點是不是離線"],
+  [/^No node in reach provides (.*)$/, "找不到查詢「$1」：目前在線的節點都沒有開放它。請檢查名稱，或那台節點是不是離線"],
+  [/not connected to a broker/, "這台還沒連上 broker，請等一分鐘再試"],
+  [/only (\d+) valid validator signatures in .*, need (\d+)/, "Validator 簽章不夠：只有 $1 個，需要 $2 個。通常是在線的節點太少"],
+  [/cannot connect to data source (\S+) on (\S+)/, "連不到 $2 上的 $1 系統，它可能沒有啟動"],
+];
+function errText(err) {
+  for (const [re, zh] of ERRORS) {
+    const m = re.exec(err);
+    if (m) return zh.replace(/\$(\d)/g, (_, i) => m[i]);
+  }
+  return err;
+}
+/** 說明，加上原文（有翻譯時） */
+function errHtml(err) {
+  const t = errText(err);
+  return esc(t) + (t === err ? "" : `<span class="sub2">${esc(err)}</span>`);
+}
 function yesNo(b) {
   return b === undefined ? "–" : b ? "✓ 是" : "✗ 否";
 }
@@ -294,12 +314,12 @@ async function loadReads() {
       tb.innerHTML = reads.map((x, i) => {
         const files = x.files || [];
         const sources = [...new Set(files.map((f) => f.sourceNode).filter(Boolean))].join("、") || "–";
-        const detail = files.length ? files.map((f) => fileDetail(f, x.local)).join("") : `<div class="filecard"><dl class="kv"><dt>錯誤</dt><dd>${esc(x.error || "沒有取到檔案")}</dd></dl></div>`;
+        const detail = files.length ? files.map((f) => fileDetail(f, x.local)).join("") : `<div class="filecard"><dl class="kv"><dt>錯誤</dt><dd>${errHtml(x.error || "沒有取到檔案")}</dd></dl></div>`;
         return `<tr>
           <td>${esc(fmtTime(x.time))}</td>
           <td class="mono">${esc(x.fileName || "–")}</td>
           <td>${okBadge(x.success)}</td>
-          <td>${x.success ? (x.local ? LOCAL_BADGE : readVerdict(files)) : '<span class="muted small">' + esc(short(x.error || "")) + "</span>"}</td>
+          <td>${x.success ? (x.local ? LOCAL_BADGE : readVerdict(files)) : '<span class="muted small">' + esc(short(errText(x.error || ""))) + "</span>"}</td>
           <td>${esc(sources)}</td>
           <td class="num">${x.seconds != null ? esc(x.seconds.toFixed(1)) + " 秒" : "–"}</td>
           <td><button class="btn sm" type="button" aria-expanded="false" aria-controls="d${i}" data-d="d${i}">詳細</button></td>
@@ -446,7 +466,7 @@ async function readData(q, params) {
         askParams(q, params);
         return;
       }
-      showResult(sub, `<p>${okBadge(false)}</p><div class="filecard"><dl class="kv"><dt>錯誤</dt><dd>${esc(err)}</dd>${d.error && d.error.code ? `<dt>代碼</dt><dd class="mono">${esc(d.error.code)}</dd>` : ""}</dl></div>`);
+      showResult(sub, `<p>${okBadge(false)}</p><div class="filecard"><dl class="kv"><dt>錯誤</dt><dd>${errHtml(err)}</dd>${d.error && d.error.code ? `<dt>代碼</dt><dd class="mono">${esc(d.error.code)}</dd>` : ""}</dl></div>`);
       return;
     }
     const x = d.data || {};
@@ -491,7 +511,7 @@ async function readFile(name) {
     let html = `<p>${okBadge(d.success)} ${d.success ? (local ? LOCAL_BADGE : readVerdict(files)) : ""}</p>`;
     if (!d.success) {
       const err = d.error ? (d.error.message || JSON.stringify(d.error)) : "沒有錯誤訊息";
-      html += `<div class="filecard"><dl class="kv"><dt>錯誤</dt><dd>${esc(err)}</dd>${d.error && d.error.code ? `<dt>代碼</dt><dd class="mono">${esc(d.error.code)}</dd>` : ""}</dl></div>`;
+      html += `<div class="filecard"><dl class="kv"><dt>錯誤</dt><dd>${errHtml(err)}</dd>${d.error && d.error.code ? `<dt>代碼</dt><dd class="mono">${esc(d.error.code)}</dd>` : ""}</dl></div>`;
     }
     html += files.map((f) => fileDetail({
       sourceNode: local ? "本機" : f.sourceNode, localPath: f.localPath, fileHash: f.fileHash, fileSize: f.fileSize,

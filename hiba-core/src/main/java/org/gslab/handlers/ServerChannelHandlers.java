@@ -456,7 +456,8 @@ public class ServerChannelHandlers {
                                 msg.getRequestName(),
                                 msg.getRequestId(),
                                 false,
-                                network.getLocal().getValue()));
+                                org.gslab.model.NoResource.brokerReason(
+                                        network.getLocal().getValue())));
             } else {
                 forwardToUpstreamBroker(ctx, msg, requestName, requestInformation, service, requestId);
             }

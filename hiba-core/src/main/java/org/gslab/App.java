@@ -497,7 +497,8 @@ public class App {
             TaskResult failureResult = new TaskResult(requestName, serviceName, "unknown");
             failureResult.setState(false);
             failureResult.setSuccess(false);
-            failureResult.setErrorMessage("Cannot handle locally and no upstream broker.");
+            failureResult.setErrorMessage(org.gslab.model.NoResource.noUpstreamError(
+                    "isBroker".equals(MulticastController.getMode()), TaskDataAdapter.taskRequestToMap(taskRequest)));
             outputResponse(
                     requestName, requestId, TaskDataAdapter.taskResultToMap(failureResult), taskRequest.getFileName());
             return;
@@ -718,8 +719,8 @@ public class App {
             TaskResult failureResult = new TaskResult(requestName, requestId, serviceName, "unknown");
             failureResult.setState(false);
             failureResult.setSuccess(false);
-            failureResult.setErrorMessage(
-                    "Registration with broker failed. Broker info: " + response.getHandleBrokerHost());
+            failureResult.setErrorMessage(org.gslab.model.NoResource.registrationError(
+                    response.getHandleBrokerHost(), TaskDataAdapter.taskRequestToMap(taskRequest)));
             outputResponse(
                     requestName, requestId, TaskDataAdapter.taskResultToMap(failureResult), taskRequest.getFileName());
         }
