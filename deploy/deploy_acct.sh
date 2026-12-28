@@ -200,6 +200,7 @@ ok "已換上新 jar"
 if [ -f "$NEW_SIG" ]; then cp "$NEW_SIG" "$HIBA/$JAR.sig"; else rm -f "$HIBA/$JAR.sig"; fi
 if [ -d "$DIST" ]; then
     cp "$HIBA/$JAR" "$DIST/$JAR" && cp "$SRC"/deploy/hiba_dist/*.sh "$DIST/" \
+        && rm -rf "$DIST/ai" && cp -r "$SRC/deploy/hiba_dist/ai" "$DIST/ai" \
         && ok "已同步 $DIST 的 jar 與 .sh（節點會自動更新到這一版）" \
         || warn "同步 $DIST 失敗（HiBA 照常啟動）"
 else

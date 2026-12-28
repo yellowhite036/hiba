@@ -12,6 +12,8 @@ jar 和設定範本不進 git：
 | `bind_wallets.sh` | ✔ | 在有管理員私鑰的 Pi 上執行：讀各節點 TPM 簽過的錢包聲明（`/api/wallets`），用鏈上公鑰驗章後一次綁定所有節點的設備錢包 |
 | `move_admin_key.sh` | ✔ | 在 Pi 上執行一次：把管理員私鑰從 `~/HiBA/env.json` 移到 `/home/user/.hiba_admin.key`（root、600），HiBA 改以唯讀模式連鏈；`register_node.sh`、`bind_wallets.sh` 改讀這個檔案 |
 | `validators.sh` | ✔ | M1 多 Validator 授權：在 Pi 上管理鏈上的 ValidatorRegistry（`list`、`add <EK> <網域> <IP:8095>`、`suspend`/`resume`/`revoke`、`threshold`），`set-env` 把合約位址寫進 env.json |
+| `install_ai.sh`、`ai/` | ✔ | AI 問答：`install_node.sh` 會自動安裝（`--no-ai` 略過），已裝好 HiBA 的節點可單獨執行 `install_ai.sh`。不會跟著 jar 自動更新，更新要重跑 |
+| `~/hiba_ai/opencode-linux-x86_64` | ✘ | OpenCode 執行檔（約 260 MB），放在 Pi 的 `hiba_dist` **外面**，要裝 AI 的節點才下載；檢查碼在 `ai/opencode.sha256` |
 | `hiba-core-0.0.1.jar` | ✘ | 編譯產物，由 Pi 編譯後複製進 `~/hiba_dist` |
 | `template/` | ✘ | 新節點的 env.json 等設定範本，**含區塊鏈私鑰**，只放在 Pi 上 |
 
@@ -24,7 +26,7 @@ jar 和設定範本不進 git：
 在 Pi 上編譯完之後：
 
 ```bash
-cp ~/build/hiba-dev/hiba/deploy/hiba_dist/*.sh ~/hiba_dist/ && cp ~/HiBA/hiba-core-0.0.1.jar ~/hiba_dist/
+cp -r ~/build/hiba-dev/hiba/deploy/hiba_dist/{*.sh,ai} ~/hiba_dist/ && cp ~/HiBA/hiba-core-0.0.1.jar ~/hiba_dist/
 ```
 
 ## 新節點安裝
@@ -32,3 +34,6 @@ cp ~/build/hiba-dev/hiba/deploy/hiba_dist/*.sh ~/hiba_dist/ && cp ~/HiBA/hiba-co
 ```bash
 scp -r user@192.168.1.62:/home/user/hiba_dist ~/ && bash ~/hiba_dist/install_node.sh --name NewNode-XXX
 ```
+
+安裝 AI 時會問模型網址和金鑰；直接按 Enter 就先裝成「只能提問」，之後重跑 `bash ~/hiba_dist/install_ai.sh` 補上。
+資料庫要另外授權才查得到：`ai-erp db list`、`ai-erp db grant 系統名稱`。

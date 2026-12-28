@@ -10,7 +10,8 @@
 #   3. TPM：沒有 TPM 就建立 swtpm 軟體 TPM（swtpm-hiba.service）、加入 tss 群組、建立簽章金鑰 0x81000001（已存在就沿用）、測試簽章
 #   4. 建立 ~/HiBA（設定檔取自 hiba_dist/template/；已有 env.json 就不覆蓋）
 #   5. 算出 EK 指紋與簽章公鑰，ssh 到 Pi 執行 register_node.sh 上鏈註冊
-#   6. 等 accounting server 讀到註冊後，自動執行 setup_node.sh 啟動 HiBA
+#   6. 安裝 AI 問答（install_ai.sh；失敗只警告，不影響 HiBA）
+#   7. 等 accounting server 讀到註冊後，自動執行 setup_node.sh 啟動 HiBA
 # 重跑是安全的：做過的步驟會略過。
 #
 # 選項：
@@ -20,6 +21,7 @@
 #   --dir PATH      HiBA 目錄（預設 ~/HiBA）
 #   --no-register   不自動 ssh 到 Pi，只印出註冊指令
 #   --no-start      裝完不啟動 HiBA
+#   --no-ai         不安裝 AI 問答
 #   --autostart     開機自動啟動 HiBA（systemd 服務 hiba.service），不問
 #   --no-autostart  不要開機自動啟動（已設定的會移除），不問
 #                   兩者都沒給：第一次執行時會問，之後沿用第一次的選擇
@@ -31,6 +33,7 @@ NAME=""
 DIR="$HOME/HiBA"
 DO_REGISTER=1
 DO_START=1
+DO_AI=1
 HANDLE="0x81000001"
 JDK_LINK="/usr/jvm/jdk-21.0.2"
 REG_WAIT_SEC=180
@@ -44,6 +47,7 @@ while [ $# -gt 0 ]; do
         --dir) DIR="$2"; shift 2 ;;
         --no-register) DO_REGISTER=0; shift ;;
         --no-start) DO_START=0; shift ;;
+        --no-ai) DO_AI=0; shift ;;
         --autostart) AUTOSTART=on; shift ;;
         --no-autostart) AUTOSTART=off; shift ;;
         -h|--help) sed -n '2,/^set /{/^set /!p}' "$0"; exit 0 ;;
@@ -142,7 +146,7 @@ if [ "$AUTOSTART" = ask ]; then
     fi
 fi
 case "$AUTOSTART" in
-    on) ok "開機自動啟動：開啟（第 6 步建立 systemd 服務 hiba.service）" ;;
+    on) ok "開機自動啟動：開啟（第 7 步建立 systemd 服務 hiba.service）" ;;
     off) ok "開機自動啟動：關閉（重開機後要手動執行 setup_node.sh）" ;;
 esac
 
@@ -497,7 +501,22 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-step "6. 啟動 HiBA"
+step "6. AI 問答"
+# 要在 HiBA 啟動前裝：資料來源先登記進 env.json，HiBA 就不用多重啟一次
+if [ "$DO_AI" = 0 ]; then
+    ok "略過（--no-ai；之後要裝：bash $SCRIPT_DIR/install_ai.sh）"
+elif [ "$DIR" != "$HOME/HiBA" ]; then
+    warn "AI 只支援 ~/HiBA，略過"
+elif [ ! -f "$SCRIPT_DIR/install_ai.sh" ]; then
+    warn "找不到 $SCRIPT_DIR/install_ai.sh，略過"
+elif bash "$SCRIPT_DIR/install_ai.sh" --before-hiba --acct "$ACCT" --pi-user "$PI_USER"; then
+    ok "AI 問答處理完成"
+else
+    warn "AI 沒有裝好，HiBA 照常繼續（之後再試：bash $SCRIPT_DIR/install_ai.sh）"
+fi
+
+# ---------------------------------------------------------------------------
+step "7. 啟動 HiBA"
 if [ "$AUTOSTART" = on ]; then
     WANTS_SWTPM=""
     [ -f "$SWTPM_UNIT" ] && WANTS_SWTPM="swtpm-hiba.service"

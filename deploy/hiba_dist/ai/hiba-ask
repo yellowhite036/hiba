@@ -1,0 +1,40 @@
+#!/usr/bin/env python3
+"""經 HiBA 問另一台的 AI。用法：hiba-ask ai141 "問題" """
+import json, sys, time, urllib.error, urllib.request
+if len(sys.argv) < 3:
+    sys.exit('用法：hiba-ask ai141 "問題"')
+src, q = sys.argv[1], " ".join(sys.argv[2:])
+if len(q) > 100:
+    sys.exit("問題最多 100 個字")
+
+
+def data(query, params, retry=False):
+    b = json.dumps({"serviceName": "getData", "requestName": "getData", "source": src, "query": query, "params": params}).encode()
+    try:
+        r = json.load(urllib.request.urlopen(urllib.request.Request("http://localhost:8092/", b, {"Content-Type": "application/json"}), timeout=90))
+    except urllib.error.HTTPError as e:
+        r = json.loads(e.read() or b"{}")
+    except OSError as e:
+        sys.exit(f"連不上這台的 HiBA：{e}")
+    d = r.get("data") or {}
+    if retry and not r.get("success") and "Timeout" in str((r.get("error") or {}).get("message")):
+        return None
+    if not r.get("success") or d.get("verified") is not True:
+        sys.exit(f"HiBA 沒有完成：{(r.get('error') or {}).get('message') or r.get('message')}")
+    return d
+
+
+d = data("ask", {"q": q})
+print(f"已送到 {d.get('node')}，等 AI 讀檔…", file=sys.stderr)
+jid, end = d["json"]["id"], time.time() + 600
+while time.time() < end:
+    time.sleep(6)
+    d = data("result", {"id": jid}, retry=True)
+    if d is None:
+        continue
+    j = d["json"]
+    if j["state"] in ("done", "failed"):
+        print(j.get("answer") or "失敗：" + j["error"])
+        print(f"\n[{d.get('node')}｜{j['seconds']} 秒｜讀了 {'、'.join(j.get('files') or []) or '沒有讀檔'}｜雜湊驗證通過]")
+        sys.exit(0 if j["state"] == "done" else 1)
+sys.exit("等太久，放棄")

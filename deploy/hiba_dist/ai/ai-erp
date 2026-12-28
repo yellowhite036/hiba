@@ -1,0 +1,37 @@
+#!/bin/bash
+# 用 AI 查公司系統（唯讀）。用法：ai-erp ｜ ai-erp run "問題" ｜ ai-erp web ｜ ai-erp status ｜ ai-erp key 系統 ｜ ai-erp model ｜ ai-erp db list|grant|revoke 系統
+export PATH="$HOME/.local/bin:$PATH"
+cd ~/ai_erp || exit 1
+case "${1:-}" in
+"") exec opencode ;;
+run) shift; [ -n "${*:-}" ] || { echo '用法：ai-erp run "問題"'; exit 1; }
+     m=$(python3 -c 'import json,os
+c=json.load(open(os.path.expanduser("~/.config/opencode/opencode.json"))); p,v=next(iter(c["provider"].items())); print(p+"/"+next(iter(v["models"])))') || exit 1
+     exec opencode run --archived -m "$m" "$*" ;;
+web) echo "問答紀錄網頁：http://127.0.0.1:8312"; exec xdg-open http://127.0.0.1:8312 ;;
+status) curl -s -m 20 http://127.0.0.1:8311/catalog | python3 -c '
+import json,sys
+try: d=json.load(sys.stdin)
+except ValueError: sys.exit("盤點程式沒有回應，一分鐘內會自動重啟")
+print("這台找到的系統：")
+for s in d["systems"]:
+    if s["category"]!="未知" or s["readable"]: print("  ✔" if s["readable"] else "  ✘", s["name"], "("+s["category"]+")", "" if s["readable"] else s["reason"])
+for r in d["sources"]: print("  ✔" if r["running"] else "  ✘", r.get("name") or r["source"], "" if r["running"] else "沒有開")' ;;
+model) shift; exec python3 ~/.local/lib/ai_erp/set_model.py "$@" ;;
+db) shift; exec python3 ~/.local/lib/ai_erp/db_access.py "$@" ;;
+key) exec python3 - "${2:-}" <<'P'
+import getpass, json, os, sys
+HEAD = {"dolibarr": "DOLAPIKEY"}
+if sys.argv[1] not in HEAD: sys.exit("用法：ai-erp key " + "|".join(HEAD))
+v = getpass.getpass(f"貼上 {sys.argv[1]} 唯讀帳號的 API 金鑰（不會顯示）：").strip()
+if not v: sys.exit("沒有輸入，沒有變更")
+p = os.path.expanduser("~/.config/local_catalog/credentials.json")
+c = json.load(open(p)) if os.path.exists(p) else {}
+c[sys.argv[1]] = {"header": HEAD[sys.argv[1]], "value": v}
+os.umask(0o077)
+json.dump(c, open(p + ".tmp", "w")); os.replace(p + ".tmp", p)
+print("已儲存，馬上生效")
+P
+;;
+*) echo '用法：ai-erp ｜ ai-erp run "問題" ｜ ai-erp web ｜ ai-erp status ｜ ai-erp key 系統 ｜ ai-erp model ｜ ai-erp db list|grant|revoke 系統'; exit 1 ;;
+esac

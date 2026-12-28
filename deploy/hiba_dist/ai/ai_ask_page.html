@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI 問答紀錄</title>
+<style nonce="__NONCE__">
+:root { color-scheme: light dark; --bg:#f5f6f4; --card:#fff; --ink:#1d2421; --dim:#5d6963; --line:#d9dfdb; --main:#0b6b50; --on:#fff; --bad:#a8321f; --wait:#8a5a00; }
+@media (prefers-color-scheme: dark) { :root { --bg:#141816; --card:#1d2320; --ink:#e6ebe8; --dim:#9aa7a0; --line:#333c37; --main:#5cc9a4; --on:#0d1512; --bad:#f08a75; --wait:#e0b050; } }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.65 "Noto Sans TC","Noto Sans CJK TC","Microsoft JhengHei",sans-serif; }
+main { max-width: 860px; margin: 0 auto; padding: 28px 18px 60px; }
+h1 { font-size: 24px; margin: 0 0 2px; }
+.sub { color: var(--dim); margin: 0 0 18px; font-size: 14px; }
+textarea, input { width:100%; font:inherit; color:inherit; background:var(--card); border:1px solid var(--line); border-radius:8px; padding:10px 12px; }
+textarea { min-height: 76px; resize: vertical; }
+select { font:inherit; font-size:14px; color:inherit; background:var(--card); border:1px solid var(--line); border-radius:8px; padding:6px 10px; max-width:100%; }
+button { font:inherit; font-size:14px; border-radius:8px; border:1px solid var(--line); background:transparent; color:inherit; padding:6px 14px; cursor:pointer; }
+button.main { background:var(--main); color:var(--on); border-color:var(--main); font-weight:600; }
+button:disabled { opacity:.5; cursor:default; }
+:focus-visible { outline:2px solid var(--main); outline-offset:2px; }
+.row { display:flex; gap:10px; align-items:center; margin-top:10px; flex-wrap:wrap; }
+.row .grow { flex:1; min-width:180px; }
+#msg { color:var(--bad); font-size:14px; }
+.tools { margin:28px 0 12px; }
+details { background:var(--card); border:1px solid var(--line); border-radius:10px; margin-bottom:10px; }
+summary { padding:12px 16px; cursor:pointer; list-style:none; }
+summary::-webkit-details-marker { display:none; }
+.q { font-weight:600; overflow-wrap:anywhere; }
+.meta { font-size:13px; color:var(--dim); }
+.done { color:var(--main); } .failed { color:var(--bad); } .waiting,.running { color:var(--wait); }
+.body { padding:4px 16px 14px; border-top:1px solid var(--line); overflow-wrap:anywhere; }
+.body p, .body ul, .body ol { margin:10px 0; } .body h3 { font-size:16px; margin:14px 0 6px; }
+.scroll { overflow-x:auto; margin:10px 0; } table { border-collapse:collapse; font-size:15px; } th,td { border:1px solid var(--line); padding:4px 10px; text-align:left; } th { white-space:nowrap; }
+code { background:var(--bg); padding:1px 5px; border-radius:4px; font-size:.92em; }
+.foot { display:flex; gap:12px; justify-content:space-between; align-items:center; margin-top:12px; font-size:13px; color:var(--dim); }
+.empty { color:var(--dim); padding:24px 0; }
+</style>
+</head>
+<body>
+<main>
+<h1>AI 問答紀錄</h1>
+<p class="sub">AI 只讀檔案，不會修改。<span id="scope"></span>紀錄保留 <span id="days">7</span> 天後自動刪除。</p>
+<textarea id="q" maxlength="500" aria-label="問題" placeholder="例如：哪些採購單還沒到齊？"></textarea>
+<div class="row"><label for="to">問哪一台</label><select id="to"></select><button class="main" id="send">送出問題</button><span id="msg" role="status"></span></div>
+<div class="row tools"><input class="grow" id="find" type="search" aria-label="搜尋紀錄" placeholder="搜尋問題、回答或檔名"><button id="clear">刪除全部紀錄</button></div>
+<div id="list"></div>
+</main>
+<script nonce="__NONCE__">
+const $ = id => document.getElementById(id), STATE = {waiting:"排隊中", running:"AI 讀檔中", done:"完成", failed:"失敗"};
+let jobs = null, raw = "", timer, opened = new Map(), armed = null, armTimer;
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+
+// 回答是 AI 寫的：只用 textContent 組畫面，不當成 HTML
+function inline(parent, s) {
+  for (const t of s.split(/(\*\*[^*]+\*\*|`[^`]+`)/)) {
+    if (/^\*\*[^*]+\*\*$/.test(t)) parent.append(el("strong", "", t.slice(2, -2)));
+    else if (/^`[^`]+`$/.test(t)) parent.append(el("code", "", t.slice(1, -1)));
+    else if (t) parent.append(t);
+  }
+  return parent;
+}
+function render(box, text) {
+  const lines = text.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i].trim(); let m;
+    if (!l || /^(-{3,}|\*{3,})$/.test(l)) continue;
+    if (l.startsWith("|") && /^\|[\s:|-]+\|?$/.test((lines[i + 1] || "").trim())) {
+      const table = el("table"), wrap = el("div", "scroll"); let head = true;
+      for (; i < lines.length && lines[i].trim().startsWith("|"); i++) {
+        if (/^\|[\s:|-]+\|?$/.test(lines[i].trim())) { head = false; continue; }
+        const tr = el("tr");
+        for (const c of lines[i].trim().replace(/^\||\|$/g, "").split("|")) tr.append(inline(el(head ? "th" : "td"), c.trim()));
+        table.append(tr);
+      }
+      i--; wrap.append(table); box.append(wrap);
+    } else if (m = l.match(/^#{1,6}\s+(.*)/)) box.append(inline(el("h3"), m[1]));
+    else if (m = l.match(/^([-*•]|\d+[.)])\s+(.*)/)) {
+      const kind = /\d/.test(m[1]) ? "OL" : "UL";
+      let list = box.lastElementChild;
+      if (!list || list.tagName !== kind) { list = el(kind); if (kind === "OL") list.start = parseInt(m[1]); box.append(list); }
+      list.append(inline(el("li"), m[2]));
+    } else box.append(inline(el("p"), l));
+  }
+}
+let nodes = {};
+const name = s => nodes[s] ? `${nodes[s]}（${s}）` : s;
+async function loadTargets() {
+  let d; try { d = await call("/api/targets"); } catch (e) { return; }
+  const to = $("to"), old = to.value, opts = [];
+  if (d.local) opts.push(new Option("這台", ""));
+  for (const t of d.targets) { nodes[t.source] = t.node; opts.push(new Option(name(t.source), t.source)); }
+  if (!opts.length) { const o = new Option(d.error || "目前沒有在線上的 AI", "-"); o.disabled = true; opts.push(o); }
+  to.replaceChildren(...opts); if (opts.some(o => o.value === old)) to.value = old;
+  $("scope").textContent = d.local ? (d.remoteFiles ? "這台的文件和系統文件，別台也能經 HiBA 提問。" : "別台來問時，只能問到 ~/ai_files 裡的檔案。") : "這台沒有 AI，問題會經 HiBA 送到你選的裝置。";
+  limit(); if (jobs) draw();
+}
+function limit() { $("q").maxLength = $("to").value ? 100 : 500; }
+const when = t => new Date(t * 1000).toLocaleString("zh-TW", {month:"numeric", day:"numeric", hour:"2-digit", minute:"2-digit", hour12:false});
+
+function draw() {
+  const key = $("find").value.trim().toLowerCase(), list = $("list");
+  const show = jobs.filter(j => !key || [j.question, j.answer, j.error, ...j.files].join("\n").toLowerCase().includes(key));
+  $("clear").hidden = !jobs.some(j => j.state === "done" || j.state === "failed");
+  list.replaceChildren();
+  if (!show.length) return list.append(el("p", "empty", jobs.length ? "沒有符合的紀錄" : "還沒有紀錄，在上面輸入第一個問題"));
+  show.forEach((j, n) => {
+    const d = el("details"), s = el("summary"), meta = el("div", "meta");
+    d.open = opened.has(j.id) ? opened.get(j.id) : n === 0;
+    s.addEventListener("click", () => opened.set(j.id, !d.open));
+    meta.append(el("span", j.state, STATE[j.state] || j.state), `｜${when(j.created)}｜` + (j.target ? `問 ${name(j.target)}` : `來自 ${j.origin}`) + (j.signatures ? `｜${j.signatures} 個 Validator 簽章` : "") + (j.seconds != null ? `｜${j.seconds} 秒` : ""));
+    s.append(el("div", "q", j.question), meta);
+    const b = el("div", "body");
+    if (j.answer) render(b, j.answer); else b.append(el("p", j.state, j.error || (j.state === "waiting" ? (j.target ? "已交給 HiBA，等對方處理" : "前面還有問題在處理") : "通常要 1 到 3 分鐘")));
+    const f = el("div", "foot");
+    f.append(el("span", "", j.files.length ? "讀了 " + j.files.join("、") : j.state === "done" ? "沒有讀檔" : ""));
+    if (j.state === "done" || j.state === "failed" || (j.state === "waiting" && !j.target)) { const x = el("button", "", armed === j.id ? "確定刪除？" : "刪除"); x.addEventListener("click", () => confirmDelete(j.id, {id: j.id})); f.append(x); }
+    b.append(f); d.append(s, b); list.append(d);
+  });
+  $("clear").textContent = armed === "all" ? "確定全部刪除？" : "刪除全部紀錄";
+}
+async function call(path, body) {
+  const r = await fetch(path, body ? {method:"POST", headers:{"Content-Type":"application/json", "X-AI-Page":"1"}, body:JSON.stringify(body)} : {});
+  const d = await r.json(); if (!r.ok) throw new Error(d.error); return d;
+}
+const fail = e => { $("msg").textContent = e instanceof TypeError ? "連不上 AI 服務，一分鐘內會自動重啟" : e.message; };
+let offline = false;
+async function load() {
+  clearTimeout(timer);
+  try {
+    const d = await call("/api/list"), t = JSON.stringify(d.jobs);
+    if (offline) { offline = false; $("msg").textContent = ""; }
+    $("days").textContent = d.keepDays;
+    if (t !== raw) { raw = t; jobs = d.jobs; draw(); }
+  } catch (e) { offline = true; fail(e); }
+  timer = setTimeout(load, jobs && jobs.some(j => j.state === "waiting" || j.state === "running") ? 2000 : 8000);
+}
+async function confirmDelete(key, body) {  // 按兩次才刪
+  clearTimeout(armTimer);
+  if (armed !== key) { armed = key; armTimer = setTimeout(() => { armed = null; draw(); }, 5000); return draw(); }
+  armed = null; $("msg").textContent = "刪除中…";
+  try { await call("/api/delete", body); $("msg").textContent = ""; } catch (e) { fail(e); }
+  raw = ""; load();
+}
+async function send() {
+  const q = $("q").value.trim(); if (!q) return $("q").focus();
+  if ($("to").value === "-" || !$("to").options.length) { $("msg").textContent = "現在沒有可以問的裝置"; return; }
+  $("send").disabled = true; $("msg").textContent = "";
+  try { const d = await call("/api/ask", {q, target: $("to").value}); $("q").value = ""; opened.set(d.id, true); } catch (e) { fail(e); }
+  $("send").disabled = false; load();
+}
+$("send").addEventListener("click", send);
+$("q").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } });
+$("find").addEventListener("input", () => jobs && draw());
+$("clear").addEventListener("click", () => confirmDelete("all", {all: true}));
+$("to").addEventListener("change", limit);
+load(); loadTargets(); setInterval(loadTargets, 20000);
+</script>
+</body>
+</html>
