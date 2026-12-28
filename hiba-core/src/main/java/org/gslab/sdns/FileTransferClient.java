@@ -97,7 +97,7 @@ public class FileTransferClient {
             String fileName = file.getName();
             transferFile.setFile(file);
             transferFile.setFileName(fileName);
-            transferFile.setTargetPath(targetPath);
+            transferFile.setTargetPath(portablePath(targetPath, File.separatorChar));
             transferFile.setStartingPoint(0);
 
             // Set requestId for server-side logging (explicit parameter, no MDC)
@@ -140,6 +140,11 @@ public class FileTransferClient {
             return FileTransferResult.failed(
                     "cannot send to " + targetAddress + ": " + (e.getMessage() != null ? e.getMessage() : e));
         }
+    }
+
+    /** 送給別台的路徑一律用「/」：Windows 組出來的「\」在 Linux 上會被當成檔名的一部分。Linux 上不變 */
+    static String portablePath(String path, char separator) {
+        return path == null || separator != '\\' ? path : path.replace('\\', '/');
     }
 
     /** 傳送一個檔案並等連線結束，回傳接收端的結果 */

@@ -251,6 +251,8 @@ public class HiBANetwork implements SdnNetwork {
         this.clientKeepAliver = this.new ClientKeepAliver();
         this.acctClientKeepAliver = this.new AcctClientKeepAliver();
         this.acctServerKeepAliver = this.new AcctServerKeepAliver();
+        // 收不到 multicast 時直接問設定的節點誰是 broker（見 BrokerHosts）
+        BrokerHosts.setAsker(this::sendMessage);
         // 找目前的 accounting server 時先問上層 broker（見 AcctRole）
         AcctRole.setUpperBrokerSupplier(() -> {
             Channel upper = brokerChannel;

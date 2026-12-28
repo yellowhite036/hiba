@@ -5,8 +5,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
-import java.nio.file.attribute.PosixFilePermissions;
 import java.util.HashMap;
 import java.util.Map;
 import org.slf4j.Logger;
@@ -66,7 +64,7 @@ public final class DeviceWallet {
             }
             String hex = Numeric.toHexStringWithPrefixZeroPadded(pair.getPrivateKey(), 64);
             try {
-                writePrivate(file, hex + "\n");
+                PrivateFile.create(file, hex + "\n");
                 logger.atInfo().log("Created device wallet {} ({})", Credentials.create(pair).getAddress(), file);
             } catch (FileAlreadyExistsException race) {
                 // 另一個程序剛好同時建立：沿用它的
@@ -77,15 +75,6 @@ public final class DeviceWallet {
             throw new IOException(file + " 的內容不是有效的私鑰");
         }
         return Credentials.create(key);
-    }
-
-    private static void writePrivate(Path file, String content) throws IOException {
-        try {
-            Files.createFile(file, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
-        } catch (UnsupportedOperationException e) {
-            Files.createFile(file); // 不支援 POSIX 權限的系統（Windows）
-        }
-        Files.writeString(file, content, StandardCharsets.UTF_8, StandardOpenOption.TRUNCATE_EXISTING);
     }
 
     /** 印出錢包位址（沒有就先產生）。不印私鑰。 */

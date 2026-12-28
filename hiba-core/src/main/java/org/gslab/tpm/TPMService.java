@@ -164,6 +164,10 @@ public class TPMService implements AutoCloseable {
      */
     public static final int DEFAULT_PERSISTENT_HANDLE = 0x81000001;
 
+    /** 用金鑰檔而不是持久化金鑰。Windows 一律如此；-Dhiba.tpm.fileKeys=true 只供在 Linux 上測試。 */
+    private final boolean fileKeys =
+            System.getProperty("os.name").toLowerCase().contains("windows") || Boolean.getBoolean("hiba.tpm.fileKeys");
+
     /**
      * TCG 規範的標準 EK Policy Digest（SHA-256）。
      * <p>
@@ -175,7 +179,7 @@ public class TPMService implements AutoCloseable {
      * 提供額外的安全保護層。
      * </p>
      */
-    private static final byte[] EK_POLICY_DIGEST =
+    static final byte[] EK_POLICY_DIGEST =
             Util.hexStringToByteArray("837197674484b3f81a90cc8d46a5d724fd52d76e06520b64f2a1da1b331469aa");
 
     @Getter
@@ -283,7 +287,7 @@ public class TPMService implements AutoCloseable {
      */
     public TPMService() throws TPMConnectionException {
         connect();
-        loadPersistentSigningKey(DEFAULT_PERSISTENT_HANDLE);
+        loadSigningKey();
     }
 
     /**
@@ -330,8 +334,8 @@ public class TPMService implements AutoCloseable {
             createSigningKey();
         } else {
             connect();
-            // 實體 TPM 使用持久化金鑰
-            loadPersistentSigningKey(DEFAULT_PERSISTENT_HANDLE);
+            // 實體 TPM 使用持久化金鑰（Windows 用金鑰檔）
+            loadSigningKey();
         }
     }
 
@@ -660,6 +664,19 @@ public class TPMService implements AutoCloseable {
                             + "Error: "
                             + e.getMessage());
         }
+    }
+
+    /** Linux 用持久化金鑰；Windows 的 0x81000001 是系統的 SRK，改用 TPM 加密的金鑰檔。 */
+    private void loadSigningKey() throws TPMConnectionException {
+        if (!fileKeys) {
+            loadPersistentSigningKey(DEFAULT_PERSISTENT_HANDLE);
+            return;
+        }
+        FileKeyStore.SigningKey key = FileKeyStore.loadOrCreate(tpm, Path.of(FileKeyStore.FILE_NAME));
+        signingKeyHandle = key.handle();
+        signingKeyPublicArea = key.publicArea();
+        usingPersistentKey = false;
+        log.debug("Signing key loaded from {}", FileKeyStore.FILE_NAME);
     }
 
     /**
@@ -1296,11 +1313,11 @@ public class TPMService implements AutoCloseable {
         }
 
         try {
-            cachedEKFingerprint = getEKFingerprintViaTpm2Tools();
-            log.debug("EK Fingerprint 已快取 (via tpm2-tools): {}", cachedEKFingerprint);
+            cachedEKFingerprint = fileKeys ? FileKeyStore.ekFingerprint(tpm) : getEKFingerprintViaTpm2Tools();
+            log.debug("EK Fingerprint 已快取: {}", cachedEKFingerprint);
             return cachedEKFingerprint;
         } catch (Exception e) {
-            throw new TPMConnectionException("Cannot get EK Fingerprint (tpm2-tools)", e);
+            throw new TPMConnectionException("Cannot get EK Fingerprint", e);
         }
     }
 

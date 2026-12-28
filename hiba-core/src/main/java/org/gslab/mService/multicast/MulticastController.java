@@ -12,6 +12,7 @@ import java.util.Map;
 import java.util.Map.Entry;
 import java.util.concurrent.TimeUnit;
 import org.gslab.sdns.AcctRole;
+import org.gslab.sdns.BrokerHosts;
 import org.gslab.sdns.CrossSite;
 import org.gslab.sdns.HiBAInitial;
 import org.gslab.sdns.HiBANetwork;
@@ -134,6 +135,24 @@ public class MulticastController implements Runnable {
                     votingNodeList.clear();
                     scoreMap.clear();
                     highestScoreNodeName = "";
+
+                    if (BrokerHosts.memberOnly()) {
+                        // 設定了 brokerHosts：直接問 broker 是誰，不發 init 廣播、不參加選舉。
+                        // 聽得到 broker 信標時 MulticastReceiver 也會填 brokerInformation
+                        BrokerHosts.Broker found = BrokerHosts.find();
+                        if (found != null) {
+                            HiBANetwork.brokerInformation.put("nodeName", found.name());
+                            HiBANetwork.brokerInformation.put("ip", found.ip());
+                        }
+                        if (HiBANetwork.brokerInformation.get("nodeName") != null
+                                && HiBANetwork.brokerInformation.get("ip") != null) {
+                            LOGGER.atInfo().log("Find Broker : {}", HiBANetwork.brokerInformation);
+                            setMode("isClient");
+                        } else {
+                            delay(2000);
+                        }
+                        break;
+                    }
 
                     content.put("mode", "init");
                     content.put("nodeName", localName);
@@ -388,8 +407,8 @@ public class MulticastController implements Runnable {
     public static boolean localOutranks(Map<String, Object> info) {
         String otherName = (String) info.get("nodeName");
         String otherScoreText = (String) info.get("score");
-        if (otherName == null || otherScoreText == null || otherName.equals(localName)) {
-            return false;
+        if (otherName == null || otherScoreText == null || otherName.equals(localName) || BrokerHosts.memberOnly()) {
+            return false; // 只當成員的節點不會取代現任 broker
         }
         float otherScore;
         try {
