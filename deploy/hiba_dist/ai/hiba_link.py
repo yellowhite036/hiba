@@ -26,6 +26,18 @@ def http(path, body=None, timeout=90):
         raise LinkError("連不上這台的 HiBA", True)
 
 
+def ask_log(body):
+    """問 AI 的鏈上紀錄（HiBA 只把雜湊寫上鏈）。None：這台的 HiBA 沒有這個功能或還沒啟用"""
+    r = http("/ask-log", body, timeout=30)
+    if r.get("state") == "off" or "state" not in r and "error" not in r:
+        return None
+    if "state" not in r:  # 舊版 HiBA 會當成任務，回「缺少 serviceName」
+        if "serviceName" in str(r["error"]):
+            return None
+        raise LinkError("寫入紀錄失敗：" + str(r["error"])[:200])
+    return r
+
+
 def targets():
     """在線節點裡，有 AI 問答的來源 → 節點名稱"""
     out = {}

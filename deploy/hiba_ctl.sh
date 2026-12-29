@@ -20,6 +20,7 @@
 #   deploy [--tests 類別,類別] [--check 字串]... [--test-only]
 #                                 打包本機原始碼 → 傳到 pi → 編譯與單元測試 → deploy_acct.sh → 等所有節點換版
 #                                 --test-only：只做到編譯與單元測試（不用 sudo、不換版）
+#   ai-key [status|undo] [選項]   一次更改所有節點的 AI 模型和 API key（在 pi 執行 hiba_dist/ai_key.sh，金鑰在終端機輸入）
 #   wait [秒數]                    等所有在線節點換成 pi 上的新版（預設最多 600 秒）
 #   admin <節點|EK|all> <操作> [key=value...]
 #                                 透過 HiBA 管理服務下指令（不用 SSH，NAT 後面的節點也送得到）。
@@ -349,6 +350,12 @@ EOF
     hdr "各節點 autoupdate.log 最後 3 行"
     for_nodes all _autoupdate_tail
     return 1
+}
+
+cmd_ai_key() {
+    local q="" a
+    for a in "$@"; do q+=" $(printf %q "$a")"; done
+    on pi -t -- "bash -l ~/hiba_dist/ai_key.sh$q"
 }
 
 cmd_admin() {
@@ -902,6 +909,7 @@ case "$sub" in
     log) cmd_log "$@" ;;
     task) cmd_task "$@" ;;
     deploy) cmd_deploy "$@" ;;
+    ai-key) cmd_ai_key "$@" ;;
     wait) cmd_wait "$@" ;;
     admin) cmd_admin "$@" ;;
     gov) cmd_gov "$@" ;;

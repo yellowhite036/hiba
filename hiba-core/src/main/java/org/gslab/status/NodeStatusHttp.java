@@ -34,6 +34,7 @@ import org.gslab.governance.GovernanceClient;
 import org.gslab.sdns.AcctRole;
 import org.gslab.sdns.HiBAInitial;
 import org.gslab.sdns.HiBANetwork;
+import org.gslab.security.SettingSync;
 import org.gslab.task.TaskTracker;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -167,6 +168,10 @@ public final class NodeStatusHttp {
         if (HttpMethod.GET.equals(request.method()) && ("/topology".equals(path) || "/topology/".equals(path))) {
             // 區塊鏈拓撲網頁（Broker 階層／實體網段／P2P 三種檢視 + 每個區塊的出塊者與簽章）：資料來自 /api/nodes、/api/besu
             sendHtml(ctx, TOPOLOGY_PAGE_RESOURCE);
+            return true;
+        }
+        if ("/api/settings".equals(path)) {
+            settings(ctx, request);
             return true;
         }
         if ("/api/besu".equals(path)) {
@@ -423,6 +428,26 @@ public final class NodeStatusHttp {
                             .toString().getBytes(StandardCharsets.UTF_8));
         } else {
             sendError(ctx, HttpResponseStatus.BAD_REQUEST, err);
+        }
+    }
+
+    /** 節點互傳共用設定（每台都有）：內容是節點聲明與已簽章的密文，收到的每一筆都會驗證，見 SettingSync */
+    private static void settings(ChannelHandlerContext ctx, FullHttpRequest request) {
+        if (HttpMethod.GET.equals(request.method())) {
+            JSONObject o = SettingSync.current();
+            if (o == null) {
+                sendError(ctx, HttpResponseStatus.SERVICE_UNAVAILABLE, "共用設定還沒啟動");
+            } else {
+                send(ctx, HttpResponseStatus.OK, "application/json; charset=UTF-8",
+                        o.toString().getBytes(StandardCharsets.UTF_8));
+            }
+        } else if (!HttpMethod.POST.equals(request.method())) {
+            sendError(ctx, HttpResponseStatus.METHOD_NOT_ALLOWED, "只接受 GET 或 POST");
+        } else if (request.content().readableBytes() > SettingSync.MAX_BODY) {
+            sendError(ctx, HttpResponseStatus.REQUEST_ENTITY_TOO_LARGE, "內容太大");
+        } else if (!SettingSync.receive(request.content().toString(StandardCharsets.UTF_8), () -> send(ctx,
+                HttpResponseStatus.OK, "application/json; charset=UTF-8", "{\"ok\":true}".getBytes(StandardCharsets.UTF_8)))) {
+            sendError(ctx, HttpResponseStatus.SERVICE_UNAVAILABLE, "忙碌中，請稍後再送");
         }
     }
 

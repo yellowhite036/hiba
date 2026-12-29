@@ -39,7 +39,7 @@ def agent(origin):  # 這台網頁問的能讀 ~/ai_files 和自動找到的系�
 
 LOCK, TODO = threading.RLock(), queue.Queue(3)
 BASE = ("id", "created", "origin", "question", "state", "answer", "error", "files", "seconds", "session")
-EXTRA = {"target": "text", "remote_id": "text", "signatures": "integer", "agent": "text"}
+EXTRA = {"target": "text", "remote_id": "text", "signatures": "integer", "agent": "text", "model": "text", "logged": "integer"}
 COLS = BASE + tuple(EXTRA)
 SETTINGS = f"{HOME}/.config/local_catalog/settings.json"
 REMOTE_WAIT, REMOTE_MAX, POLL = 2700, 5, float(os.environ.get("AI_ASK_POLL", "6"))
@@ -112,6 +112,7 @@ def work():
         q, folder = j["question"], agent(j["origin"])
         db("update jobs set agent=? where id=?", (folder, jid))
         try:
+            db("update jobs set model=? where id=?", (model(), jid))
             p = subprocess.run([OPENCODE, "run", "--archived", "--format", "json", "-m", model(), "問題：" + q],
                                cwd=folder, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=LIMIT)
             text, r["session"] = parse(p.stdout)
@@ -181,9 +182,79 @@ def who(jid, sha12):
             return
 
 
+# ---- 鏈上紀錄：原文留在這裡，HiBA 只把加了隨機值的雜湊寫上鏈 ----
+CHECKED, SEEN = {}, [0.0]  # 編號 → (內容, 狀態, 時間)；最近一次有人看紀錄的時間
+
+
+def facts(j):
+    return {"question": j["question"], "answer": j["answer"] or j["error"] or "",
+            "context": json.dumps({"files": json.loads(j["files"] or "[]"), "model": j["model"]}, ensure_ascii=False, sort_keys=True)}
+
+
+def hand_over(j):
+    """這台 AI 處理的題目交給 HiBA 排隊上鏈；問別台的由 HiBA 自己記。沒交成功丟出 LinkError；功能沒啟用回 False。"""
+    if j["target"] or j["logged"]:
+        return True
+    outcome = {"done": 0, "failed": 1}.get(j["state"], 2)
+    r = link.ask_log({"record": {"id": j["id"], "peer": j["origin"], "outcome": outcome,
+                                 "at": int((j["created"] + (j["seconds"] or 0)) * 1000), **facts(j)}})
+    if r:
+        db("update jobs set logged=1 where id=?", (j["id"],))
+    return bool(r)
+
+
+def check_chain():
+    todo = []
+    for j in db("select * from jobs where state in ('done','failed') order by created desc limit 300")[0]:
+        if j["target"] and not j["remote_id"] or not j["target"] and not j["logged"]:
+            continue
+        # 問別台的：這台只記了問題；這台答的：問題、回答、檔案都對照
+        body = {"kind": 0, "id": j["remote_id"], "question": j["question"]} if j["target"] else {"kind": 1, "id": j["id"], **facts(j)}
+        key = json.dumps(body, sort_keys=True)
+        old = CHECKED.get(j["id"])
+        if not old or old[0] != key or time.time() - old[2] > (600 if old[1] == "ok" else 10):
+            todo.append((j["id"], key, body))
+    size, batch = 0, []
+    for t in todo:  # 一次最多 10 筆、約 200 KB，其他的下一輪再查
+        size += len(t[1])
+        if len(batch) == 10 or batch and size > 200_000:
+            break
+        batch.append(t)
+    if batch:
+        r = link.ask_log({"check": [b for _, _, b in batch]})
+        for jid, key, b in batch if r else ():
+            CHECKED[jid] = (key, r["records"].get(b["id"], {}).get("state"), time.time())
+
+
+def chain_loop():
+    while True:
+        time.sleep(3)
+        try:
+            for j in db("select * from jobs where state in ('done','failed') and target is null and logged is null and created < ?"
+                        " order by created limit 20", (time.time() - 10,))[0]:  # 等 10 秒，讓 who() 先查出是誰問的
+                if not hand_over(j):
+                    time.sleep(60)
+                    break
+            if time.time() - SEEN[0] < 60:
+                check_chain()
+        except link.LinkError:
+            time.sleep(20)
+        except Exception as e:
+            print("鏈上紀錄", type(e).__name__, e, file=sys.stderr, flush=True)
+            time.sleep(60)
+
+
 def remove(j):
     """連 OpenCode 的對話（裡面有讀到的檔案內容）一起刪；對話刪不掉就保留紀錄。"""
     if j["state"] in ("waiting", "running") and j["target"]:
+        return False
+    if j["state"] == "waiting":  # 先取消，免得同時開始處理
+        if not db("update jobs set state='failed', error='已取消' where id=? and state='waiting'", (j["id"],))[1]:
+            return False
+        j = {**j, "error": "已取消"}
+    try:
+        hand_over(j)  # 原文刪掉前，先確定紀錄已經交給 HiBA
+    except link.LinkError:
         return False
     if j["session"]:
         if not re.fullmatch(r"ses_[A-Za-z0-9]+", j["session"]):
@@ -270,7 +341,9 @@ def ask(q, origin="經 HiBA", limit=128):
 
 
 def view(j):
-    for k in ("session", "agent", "remote_id"):
+    old = CHECKED.get(j["id"])
+    j["chain"] = old and old[1]
+    for k in ("session", "agent", "remote_id", "model", "logged"):
         j.pop(k, None)
     j["files"] = json.loads(j["files"] or "[]")
     return {k: v for k, v in j.items() if v is not None}
@@ -282,6 +355,7 @@ def result(q):
 
 
 def listing(_):
+    SEEN[0] = time.time()
     return 200, {"keepDays": KEEP_DAYS, "jobs": [view(j) for j in db("select * from jobs order by created desc limit 300")[0]]}
 
 
@@ -358,4 +432,5 @@ if __name__ == "__main__":
     open_db()
     threading.Thread(target=work, daemon=True).start()
     threading.Thread(target=purge, daemon=True).start()
+    threading.Thread(target=chain_loop, daemon=True).start()
     server.serve_forever()

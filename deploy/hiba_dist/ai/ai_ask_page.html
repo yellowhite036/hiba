@@ -84,6 +84,7 @@ function render(box, text) {
     } else box.append(inline(el("p"), l));
   }
 }
+const CHAIN = {ok:"和鏈上紀錄相符", queued:"等待寫上鏈", changed:"⚠ 和鏈上紀錄不符", error:"暫時讀不到鏈"};
 let nodes = {};
 const name = s => nodes[s] ? `${nodes[s]}（${s}）` : s;
 async function loadTargets() {
@@ -109,7 +110,7 @@ function draw() {
     const d = el("details"), s = el("summary"), meta = el("div", "meta");
     d.open = opened.has(j.id) ? opened.get(j.id) : n === 0;
     s.addEventListener("click", () => opened.set(j.id, !d.open));
-    meta.append(el("span", j.state, STATE[j.state] || j.state), `｜${when(j.created)}｜` + (j.target ? `問 ${name(j.target)}` : `來自 ${j.origin}`) + (j.signatures ? `｜${j.signatures} 個 Validator 簽章` : "") + (j.seconds != null ? `｜${j.seconds} 秒` : ""));
+    meta.append(el("span", j.state, STATE[j.state] || j.state), `｜${when(j.created)}｜` + (j.target ? `問 ${name(j.target)}` : `來自 ${j.origin}`) + (j.signatures ? `｜${j.signatures} 個 Validator 簽章` : "") + (j.seconds != null ? `｜${j.seconds} 秒` : "") + (CHAIN[j.chain] ? `｜${j.target ? "問題" : ""}${CHAIN[j.chain]}` : ""));
     s.append(el("div", "q", j.question), meta);
     const b = el("div", "body");
     if (j.answer) render(b, j.answer); else b.append(el("p", j.state, j.error || (j.state === "waiting" ? (j.target ? "已交給 HiBA，等對方處理" : "前面還有問題在處理") : "通常要 1 到 3 分鐘")));

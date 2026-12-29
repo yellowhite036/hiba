@@ -9,6 +9,7 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.Deque;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -31,7 +32,10 @@ import org.web3j.abi.datatypes.Event;
 import org.web3j.abi.datatypes.Function;
 import org.web3j.abi.datatypes.Type;
 import org.web3j.abi.datatypes.Utf8String;
+import org.web3j.abi.datatypes.generated.Bytes32;
 import org.web3j.abi.datatypes.generated.Uint256;
+import org.web3j.abi.datatypes.generated.Uint64;
+import org.web3j.abi.datatypes.generated.Uint8;
 import org.web3j.crypto.Hash;
 import org.web3j.protocol.Web3j;
 import org.web3j.protocol.core.BatchRequest;
@@ -128,6 +132,17 @@ public final class ChainActivity {
         }
     }
 
+    static {
+        // 問 AI 的紀錄（AskLog 合約）：鏈上只有雜湊
+        TypeReference<Uint8> indexedKind = new TypeReference<>(true) {};
+        TypeReference<Bytes32> indexedId = new TypeReference<>(true) {};
+        TypeReference<Address> indexedWallet = new TypeReference<>(true) {};
+        TypeReference<Bytes32> hash = new TypeReference<>() {};
+        add("AskRecorded", "ask", new Event("AskRecorded", Arrays.asList(indexedKind, indexedId, indexedWallet,
+                new TypeReference<Utf8String>() {}, new TypeReference<Utf8String>() {}, new TypeReference<Uint8>() {},
+                new TypeReference<Uint64>() {}, hash, hash, hash)));
+    }
+
     private static void add(String name, String contract, Event event) {
         DEFS.put(EventEncoder.encode(event), new Def(name, contract, event));
     }
@@ -137,9 +152,11 @@ public final class ChainActivity {
     private volatile String rpcUrl = "";
     private volatile String registryAddress = "";
     private volatile String fileAddress = "";
+    private volatile String askAddress = "";
 
     private BigInteger nextBlock = BigInteger.ZERO;
     private final Deque<JSONObject> events = new ArrayDeque<>(); // 新的在前，存取時要 synchronized
+    private final Deque<JSONObject> asks = new ArrayDeque<>(); // 問 AI 的紀錄很多，分開存才不會擠掉設備事件；和 events 用同一把鎖
     private final Map<BigInteger, Long> blockTimes = lru();
     private final Map<String, String> txSenders = lru();
     private final Deque<JSONObject> rejections = new ArrayDeque<>(); // 存取時要 synchronized
@@ -183,6 +200,7 @@ public final class ChainActivity {
                     "TPM_DEVICE_REGISTRY_CONTRACT_ADDRESS", registry == null ? "" : registry.optString("contractAddress", ""));
             fileAddress = override(
                     "BLOCKCHAIN_CONTRACT_ADDRESS", file == null ? "" : file.optString("contractAddress", ""));
+            askAddress = org.gslab.asklog.AskLog.address(env);
         } catch (Exception e) {
             error = "讀取 env.json 失敗：" + e.getMessage();
         }
@@ -212,6 +230,9 @@ public final class ChainActivity {
         if (!fileAddress.isBlank()) {
             list.add(fileAddress);
         }
+        if (!askAddress.isBlank()) {
+            list.add(askAddress);
+        }
         return list;
     }
 
@@ -236,6 +257,7 @@ public final class ChainActivity {
                     nextBlock = BigInteger.ZERO;
                     synchronized (events) {
                         events.clear();
+                        asks.clear();
                     }
                     blockTimes.clear();
                     txSenders.clear();
@@ -302,6 +324,13 @@ public final class ChainActivity {
                         .put("ek", value(data, 1))
                         .put("isUpdate", data != null && data.size() > 2 && Boolean.TRUE.equals(data.get(2).getValue()))
                         .put("account", topicAddress(topics, 1));
+                case "AskRecorded" -> e.put("ek", value(data, 0))
+                        .put("peer", value(data, 1))
+                        .put("outcome", value(data, 2))
+                        .put("answering", new BigInteger(topics.get(1).substring(2), 16).signum() > 0)
+                        .put("askId", topics.get(2))
+                        .put("hashes", new JSONArray(List.of(hex(data, 4), hex(data, 5), hex(data, 6))))
+                        .put("account", topicAddress(topics, 3));
                 case "DeviceRegistrySet" -> e.put("account", topicAddress(topics, 1));
                 case "DeviceWalletBound", "DeviceWalletUnbound" -> e.put("ek", value(data, 0))
                         .put("account", topicAddress(topics, 2));
@@ -309,9 +338,10 @@ public final class ChainActivity {
             }
         }
         synchronized (events) {
-            events.addFirst(e);
-            while (events.size() > MAX_EVENTS) {
-                events.removeLast();
+            Deque<JSONObject> to = def != null && def.contract().equals("ask") ? asks : events;
+            to.addFirst(e);
+            while (to.size() > MAX_EVENTS) {
+                to.removeLast();
             }
         }
     }
@@ -496,6 +526,10 @@ public final class ChainActivity {
         return v instanceof BigInteger b ? b.toString() : String.valueOf(v);
     }
 
+    private static String hex(List<Type> data, int i) {
+        return data.size() > i ? HexFormat.of().formatHex((byte[]) data.get(i).getValue()) : "";
+    }
+
     private static Object topicAddress(List<String> topics, int i) {
         if (topics.size() <= i || topics.get(i) == null || topics.get(i).length() < 42) {
             return JSONObject.NULL;
@@ -585,6 +619,7 @@ public final class ChainActivity {
         JSONArray list;
         synchronized (events) {
             list = new JSONArray(new ArrayList<>(events));
+            asks.forEach(list::put);
         }
         synchronized (rejections) {
             rejections.forEach(list::put);
@@ -599,7 +634,8 @@ public final class ChainActivity {
                 .put("error", error == null ? JSONObject.NULL : error)
                 .put("contracts", new JSONObject()
                         .put("registry", registryAddress.isBlank() ? JSONObject.NULL : registryAddress)
-                        .put("file", fileAddress.isBlank() ? JSONObject.NULL : fileAddress))
+                        .put("file", fileAddress.isBlank() ? JSONObject.NULL : fileAddress)
+                        .put("ask", askAddress.isBlank() ? JSONObject.NULL : askAddress))
                 .put("rejectionScan", new JSONObject()
                         .put("lookbackDays", REJECT_LOOKBACK_DAYS)
                         .put("fromBlock", rejectScanFrom)

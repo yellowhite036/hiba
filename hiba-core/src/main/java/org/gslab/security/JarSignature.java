@@ -78,11 +78,6 @@ public final class JarSignature {
         String hash = sha256(jar);
         long size = Files.size(jar);
         String msg = message(file, hash, size, signedAt);
-        Sign.SignatureData s = Sign.signPrefixedMessage(msg.getBytes(StandardCharsets.UTF_8), key.getEcKeyPair());
-        byte[] sig = new byte[65];
-        System.arraycopy(s.getR(), 0, sig, 0, 32);
-        System.arraycopy(s.getS(), 0, sig, 32, 32);
-        sig[64] = s.getV()[0];
         return new JSONObject()
                 .put("format", FORMAT)
                 .put("file", file)
@@ -90,7 +85,32 @@ public final class JarSignature {
                 .put("size", size)
                 .put("signedAt", signedAt)
                 .put("signer", key.getAddress().toLowerCase(Locale.ROOT))
-                .put("signature", Numeric.toHexString(sig));
+                .put("signature", signText(msg, key));
+    }
+
+    /** 用管理員私鑰簽一段文字（EIP-191），回傳 65 bytes 的 0x 字串 */
+    static String signText(String msg, Credentials key) {
+        Sign.SignatureData s = Sign.signPrefixedMessage(msg.getBytes(StandardCharsets.UTF_8), key.getEcKeyPair());
+        byte[] sig = new byte[65];
+        System.arraycopy(s.getR(), 0, sig, 0, 32);
+        System.arraycopy(s.getS(), 0, sig, 32, 32);
+        sig[64] = s.getV()[0];
+        return Numeric.toHexString(sig);
+    }
+
+    /** 這段文字是誰簽的（小寫 0x 位址） */
+    static String signerOf(String msg, String signature) throws java.security.SignatureException {
+        byte[] raw = Numeric.hexStringToByteArray(signature);
+        if (raw.length != 65) {
+            throw new IllegalArgumentException("signature must be 65 bytes");
+        }
+        byte v = raw[64];
+        if (v < 27) {
+            v += 27;
+        }
+        Sign.SignatureData sd = new Sign.SignatureData(v, Arrays.copyOfRange(raw, 0, 32), Arrays.copyOfRange(raw, 32, 64));
+        BigInteger pub = Sign.signedPrefixedMessageToKey(msg.getBytes(StandardCharsets.UTF_8), sd);
+        return "0x" + Keys.getAddress(pub).toLowerCase(Locale.ROOT);
     }
 
     /** 驗證結果；ok=false 時 reason 說明原因 */
@@ -120,18 +140,7 @@ public final class JarSignature {
                 return Result.fail("jar does not match the signature (sha256 " + actualHash.substring(0, 12)
                         + "…, signed " + hash.substring(0, Math.min(12, hash.length())) + "…)");
             }
-            byte[] raw = Numeric.hexStringToByteArray(sig.getString("signature"));
-            if (raw.length != 65) {
-                return Result.fail("signature must be 65 bytes");
-            }
-            byte v = raw[64];
-            if (v < 27) {
-                v += 27;
-            }
-            Sign.SignatureData sd = new Sign.SignatureData(v, Arrays.copyOfRange(raw, 0, 32), Arrays.copyOfRange(raw, 32, 64));
-            BigInteger pub = Sign.signedPrefixedMessageToKey(
-                    message(file, hash, size, signedAt).getBytes(StandardCharsets.UTF_8), sd);
-            String signer = "0x" + Keys.getAddress(pub).toLowerCase(Locale.ROOT);
+            String signer = signerOf(message(file, hash, size, signedAt), sig.getString("signature"));
             if (trusted.stream().noneMatch(t -> t.equalsIgnoreCase(signer))) {
                 return Result.fail("signed by " + signer + ", which is not a trusted release key");
             }

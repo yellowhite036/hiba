@@ -170,6 +170,12 @@ public class HttpRequestHandler extends SimpleChannelInboundHandler<FullHttpRequ
                 return;
             }
 
+            // 問 AI 的鏈上紀錄：本機的 AI 問答服務和 /files 頁用
+            if ("/ask-log".equals(request.uri())) {
+                handleAskLog(ctx, request);
+                return;
+            }
+
             // Check Content-Type
             String contentType = request.headers().get(HttpHeaderNames.CONTENT_TYPE);
             if (contentType == null) {
@@ -886,6 +892,23 @@ public class HttpRequestHandler extends SimpleChannelInboundHandler<FullHttpRequ
                 .build();
     }
 
+    /** 對照時要讀鏈，不能在 Netty 執行緒上等 */
+    private void handleAskLog(ChannelHandlerContext ctx, FullHttpRequest request) {
+        if (request.content().readableBytes() > org.gslab.asklog.AskLog.MAX_BODY) {
+            sendJsonResponse(ctx, HttpResponseStatus.REQUEST_ENTITY_TOO_LARGE, "{\"error\":\"too large\"}");
+            return;
+        }
+        String body = request.content().toString(CharsetUtil.UTF_8);
+        CompletableFuture.runAsync(() -> {
+            try {
+                sendJsonResponse(ctx, HttpResponseStatus.OK, org.gslab.asklog.AskLog.http(body).toString());
+            } catch (Exception e) {
+                sendJsonResponse(ctx, HttpResponseStatus.BAD_REQUEST,
+                        new JSONObject().put("error", String.valueOf(e.getMessage())).toString());
+            }
+        });
+    }
+
     private void sendUnifiedResponse(
             ChannelHandlerContext ctx, Map<String, Object> requestMap, Map<String, Object> result) {
         String requestName = (String) requestMap.get("requestName");
@@ -905,8 +928,9 @@ public class HttpRequestHandler extends SimpleChannelInboundHandler<FullHttpRequ
             JSONObject response;
 
             if ("getData".equals(serviceName)) {
-                sendJsonResponse(ctx, HttpResponseStatus.OK,
-                        new JSONObject(dataResponse(requestName, requestId, serviceName, result).toMap()).toString());
+                response = new JSONObject(dataResponse(requestName, requestId, serviceName, result).toMap());
+                org.gslab.asklog.AskLog.askFinished(requestMap, response);
+                sendJsonResponse(ctx, HttpResponseStatus.OK, response.toString());
                 return;
             }
 

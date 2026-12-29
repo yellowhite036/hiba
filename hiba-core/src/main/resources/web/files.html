@@ -706,6 +706,25 @@ async function aiPoll(id) {
   } finally { aiPolling.delete(id); }
 }
 
+/** 問題和這台寫上鏈的雜湊是否相符 */
+const AI_CHAIN = { ok: "和鏈上紀錄相符", queued: "等待寫上鏈", changed: "和鏈上紀錄不符", error: "暫時讀不到鏈" };
+const aiChain = {};
+async function aiVerify() {
+  const list = aiLoad().filter((j) => j.remote && (aiChain[j.id] || {}).state !== "ok").slice(0, 30);
+  if (!LOCAL || !list.length) return;
+  try {
+    const r = await fetch("/ask-log", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ check: list.map((j) => ({ kind: 0, id: j.remote, question: j.q })) }) });
+    const got = (await r.json()).records || {};
+    let changed = false;
+    for (const j of list) {
+      const c = got[j.remote];
+      if (c && JSON.stringify(c) !== JSON.stringify(aiChain[j.id])) { aiChain[j.id] = c; changed = true; }
+    }
+    if (changed) aiDraw(aiLoad());
+  } catch (e) { /* 查不到就不顯示，不影響問答 */ }
+}
+
 /** 打開頁面時、以及每分鐘：繼續等還沒答完的 */
 let aiShown = null;
 function aiResume() {
@@ -801,6 +820,8 @@ function aiDraw(list) {
     }
     item.append(head, el("p", "q", j.q));
     if (j.state === "done") { const a = el("div", "a"); aiRender(a, j.answer || ""); item.append(a); }
+    const chain = aiChain[j.id], label = chain && AI_CHAIN[chain.state];
+    if (label) info.append(el("span", "badge " + (chain.state === "ok" ? "b-ok" : chain.state === "changed" ? "b-bad" : "b-warn"), "問題" + label));
     if (j.state === "failed") item.append(el("p", "muted", j.error || "沒有錯誤訊息"));
     if (j.note) item.append(el("p", "muted small", "暫時取不到結果，會自動重試：" + j.note));
     if ((j.files || []).length) item.append(el("p", "muted small", "讀了：" + j.files.map((f) => typeof f === "string" ? f : JSON.stringify(f)).join("、")));
@@ -810,6 +831,8 @@ function aiDraw(list) {
 $("ai-clear").addEventListener("click", () => aiSave(aiLoad().filter((j) => j.state !== "done" && j.state !== "failed")));
 if (!LOCAL) { for (const id of ["ai-to", "ai-q", "ai-send"]) $(id).disabled = true; aiDraw([]); }
 setInterval(loadReads, 30000);
+setTimeout(aiVerify, 2000);
+setInterval(aiVerify, 15000);
 </script>
 </body>
 </html>

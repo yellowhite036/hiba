@@ -115,6 +115,12 @@ public class App {
         // 設備錢包聲明：定期用 TPM 簽章送給 accounting server，管理員可在 Pi 上一次綁定所有節點的錢包
         org.gslab.status.WalletAttestation.startReporting();
 
+        // 共用設定（AI 模型網址與 API key）：節點之間互傳管理員簽章的設定，沒有中心
+        org.gslab.security.SettingSync.start();
+
+        // 問 AI 的紀錄：雜湊寫上鏈（合約 AskLog），背景排隊，不影響問答
+        org.gslab.asklog.AskLog.start();
+
         // 區塊鏈狀態頁（/besu）：定期把本機 Besu 的高度、peers、Validator 位址送給 accounting server
         org.gslab.status.BesuStatus.startReporting();
 

@@ -12,7 +12,7 @@
     --primary: #2563EB; --primary-soft: #DBEAFE; --on-primary: #FFFFFF;
     --ok: #15803D; --ok-soft: #DCFCE7; --bad: #B91C1C; --bad-soft: #FEE2E2;
     --warn: #A16207; --warn-soft: #FEF9C3; --neutral-soft: #E2E8F0;
-    --s-device: #2a78d6; --s-file: #eb6834; --grid: #E2E8F0;
+    --s-device: #2a78d6; --s-file: #eb6834; --s-ask: #7a5bd0; --grid: #E2E8F0;
     --radius: 10px; --radius-sm: 6px;
     --font: system-ui, -apple-system, "Segoe UI", "Noto Sans TC", "Microsoft JhengHei", "PingFang TC", sans-serif;
     --mono: ui-monospace, "SFMono-Regular", "Cascadia Mono", Consolas, monospace;
@@ -26,7 +26,7 @@
       --primary: #60A5FA; --primary-soft: #172554; --on-primary: #0B1120;
       --ok: #4ADE80; --ok-soft: #052E16; --bad: #F87171; --bad-soft: #3B0D0D;
       --warn: #FACC15; --warn-soft: #3A2E05; --neutral-soft: #1F2937;
-      --s-device: #3987e5; --s-file: #d95926; --grid: #1F2937;
+      --s-device: #3987e5; --s-file: #d95926; --s-ask: #9b82e0; --grid: #1F2937;
       --shadow: 0 1px 2px rgb(0 0 0 / 40%);
       color-scheme: dark;
     }
@@ -177,6 +177,7 @@
           <button type="button" data-f="all" aria-pressed="true">全部</button>
           <button type="button" data-f="registry" aria-pressed="false">設備管理</button>
           <button type="button" data-f="file" aria-pressed="false">檔案上鏈</button>
+          <button type="button" data-f="ask" aria-pressed="false">問 AI</button>
           <button type="button" data-f="rejected" aria-pressed="false">被拒絕</button>
         </div>
         <input type="search" id="q" aria-label="搜尋動作" placeholder="節點、檔名、帳號…" autocomplete="off">
@@ -190,7 +191,7 @@
 
   <footer>
     <div>連線：<span class="mono" id="f-rpc">–</span>・Chain ID <span id="f-chain">–</span>・最新區塊 <span id="f-block">–</span>・<span id="f-scan"></span></div>
-    <div>設備註冊合約 <span class="mono" id="f-reg">–</span>・檔案保護合約 <span class="mono" id="f-file">–</span></div>
+    <div>設備註冊合約 <span class="mono" id="f-reg">–</span>・檔案保護合約 <span class="mono" id="f-file">–</span>・問 AI 紀錄合約 <span class="mono" id="f-ask">–</span></div>
     <div>資料由 accounting server 定期讀取合約事件整理而成；被合約拒絕的交易沒有事件，另外逐塊找出（回溯最近 7 天）。只讀鏈、不需要私鑰。點一筆動作可看區塊與交易等細節。</div>
   </footer>
 </main>
@@ -332,6 +333,13 @@
       const kind = e.contract === "registry" || DEVICE_METHODS.has(e.method) ? "registry" : "file";
       return { text: rejectText(e), kind, danger: true, rejected: true };
     }
+    const ask = by("AskRecorded")[0];
+    if (ask) { // outcome：0 完成、1 失敗、2 沒有完成
+      const text = ask.answering
+        ? `${devName(ask.ek)} 的 AI ${["回答了", "沒有答出", "沒有處理"][ask.outcome] || "處理了"}一個問題（來自 ${ask.peer || "不明"}）`
+        : `${devName(ask.ek)} 問 ${ask.peer || "不明"} 的 AI 一個問題${Number(ask.outcome) ? "，沒有送成功" : ""}`;
+      return { text, kind: "ask", danger: false };
+    }
     const files = by("FileStored");
     const parts = [];
     if (files.length === 1) parts.push(`登記檔案 ${files[0].fileName || "（沒有檔名）"}`);
@@ -462,7 +470,7 @@
   }
 
   function renderChart(actions) {
-    const data = buckets(actions);
+    const data = buckets(actions.filter((a) => describe(a).kind !== "ask")); // 圖只畫設備與檔案
     const box = $("chart");
     if (!data.length) {
       box.innerHTML = `<div class="empty">還沒有動作可以畫</div>`;
@@ -545,7 +553,7 @@
       const d = describe(a);
       const k = dateOf(a.time);
       if (k !== day) { html += `${day ? "</div>" : ""}<div class="day"><div class="day-h">${esc(k)}</div>`; day = k; }
-      const color = d.danger ? "var(--bad)" : d.kind === "registry" ? "var(--s-device)" : "var(--s-file)";
+      const color = d.danger ? "var(--bad)" : d.kind === "registry" ? "var(--s-device)" : d.kind === "ask" ? "var(--s-ask)" : "var(--s-file)";
       const anvil = anvilNo(a.from) !== undefined;
       html += `<details class="act" data-tx="${esc(a.tx)}" ${state.open.has(a.tx) ? "open" : ""}>
         <summary><span class="dot" style="background:${color}"></span>
@@ -558,6 +566,7 @@
           ${a.events.filter((e) => e.fileHash).map((e) => `<dt>${esc(e.fileName || "檔案")}</dt><dd class="mono">SHA-256 ${esc(e.fileHash)}</dd>`).join("")}
           ${a.events.filter((e) => e.ek).map((e) => `<dt>${esc(devName(e.ek))}</dt><dd class="mono">EK ${esc(e.ek)}</dd>`).join("")}
           ${a.events.filter((e) => e.event === "Rejected").map((e) => `<dt>呼叫的函式</dt><dd class="mono">${esc(e.method || "–")}</dd><dt>拒絕原因</dt><dd>${esc(e.reason || "不明")}</dd>`).join("")}
+          ${a.events.filter((e) => e.event === "AskRecorded").map((e) => `<dt>編號</dt><dd class="mono">${esc(e.askId)}</dd>${["問題", "回答", "讀過的檔案"].map((n, i) => `<dt>${n}的雜湊</dt><dd class="mono">${esc((e.hashes || [])[i])}</dd>`).join("")}`).join("")}
           <dt>原始事件</dt><dd>${a.events.map((e) => esc(e.event === "Rejected" ? "交易失敗（合約拒絕，沒有事件）" : e.event)).join("、")}</dd>
         </dl>
       </details>`;
@@ -577,6 +586,7 @@
     $("f-scan").textContent = c.lastScanAt ? `最後讀取 ${dateOf(c.lastScanAt)} ${timeOf(c.lastScanAt)}` : "";
     $("f-reg").textContent = (c.contracts && c.contracts.registry) || "沒有設定";
     $("f-file").textContent = (c.contracts && c.contracts.file) || "沒有設定";
+    $("f-ask").textContent = (c.contracts && c.contracts.ask) || "沒有設定";
   }
 
   function render() {
