@@ -14,7 +14,7 @@
 #   1. mvn package（約數分鐘）
 #   1b. 用管理員私鑰簽 jar（<HiBA>/hiba-core-0.0.1.jar.sig，節點驗證後才換版；簽失敗就停止，不動執行中的 HiBA）
 #   2. 停止 hiba.service → 備份舊 jar 到 <HiBA>/.backup-deploy/（保留最近 5 份）→ 換 jar
-#      → 同步 ~/hiba_dist 的 jar 與 .sh（節點會自動更新到這一版）
+#      → 同步 ~/hiba_dist 的 jar 與 .sh（節點會自動更新到這一版）、Besu 節點安裝檔（~/hiba_dist/besu）
 #   3. 設定 logrotate 輪替 <HiBA>/logs/*startup.log（java 主控台輸出，log4j2 不會輪替它）
 #   4. 啟動 → 最多等 180 秒直到 http://localhost:8092/api/nodes 回應（啟動約需 40 秒）
 #      → 印出 jar md5 與 accounting server 自己的狀態（acting、self）
@@ -203,6 +203,13 @@ if [ -d "$DIST" ]; then
         && rm -rf "$DIST/ai" && cp -r "$SRC/deploy/hiba_dist/ai" "$DIST/ai" \
         && ok "已同步 $DIST 的 jar 與 .sh（節點會自動更新到這一版）" \
         || warn "同步 $DIST 失敗（HiBA 照常啟動）"
+    # Besu 節點的安裝檔（新增 Validator 用）；genesis 和這台的鏈相同
+    if mkdir -p "$DIST/besu" && (cd "$SRC/deploy/besu" && cp README.md besu_peers.sh besu_watchdog.py qbft_rpc.py docker-compose.node.yml "$DIST/besu/"); then
+        if [ -f "$HOME/besu/genesis.json" ]; then cp "$HOME/besu/genesis.json" "$DIST/besu/"; fi
+        ok "已同步 $DIST/besu（Besu 節點安裝檔）"
+    else
+        warn "同步 $DIST/besu 失敗（HiBA 照常啟動）"
+    fi
 else
     warn "沒有 $DIST，略過同步"
 fi

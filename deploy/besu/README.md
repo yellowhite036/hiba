@@ -119,7 +119,8 @@ bash ~/besu/besu_peers.sh status            # compose、static-nodes.json、admi
 ### 新增一台 Besu（Validator 或只同步）
 
 1. 裝 `docker.io`、`docker-compose-v2`，帳號加入 `docker` 群組。
-2. `~/besu/genesis.json` 從任何一台複製（必須完全相同），再產生標準設定（`docker-compose.node.yml`）：
+2. 從 Pi 拿安裝檔（部署時自動放好）：`scp -r user@192.168.1.62:hiba_dist/besu ~/besu`，裡面的 `genesis.json` 必須和其他台完全相同。
+   在 `~/besu` 產生標準設定（`docker-compose.node.yml`）：
    `bash besu_peers.sh init --p2p-host <這台的 IP> --bootnodes <accounting server 的 Besu enode>`，然後 `cd ~/besu && docker compose up -d`。
    不用依網段加 static nodes：HiBA 回報後約 30 秒，其他節點的名單裡就有它，它的名單裡也有其他節點。
 3. 同步：區塊少的時候幾分鐘；第一次可在 log 看到 `Unable to retrieve blocks … Restarting after short delay.`，會自己重試。
