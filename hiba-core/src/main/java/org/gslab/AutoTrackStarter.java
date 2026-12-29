@@ -79,6 +79,7 @@ public class AutoTrackStarter {
         Map<String, Object> resourceMap = new HashMap<>();
         Map<String, Object> methodMap = new HashMap<>();
         App app = new App(hiBASdnNetwork);
+        List<ServiceConfiguration> configs = new ArrayList<>();
 
         JSONObject serviceConfig = mergedServices;
 
@@ -162,6 +163,7 @@ public class AutoTrackStarter {
                                     .build();
 
                     app.addService(service);
+                    configs.add(config);
                     app.setResource(resourceMap);
                     logger.atInfo().addKeyValue("serviceName", serviceName).log("load service: {}", serviceName);
                 }
@@ -172,6 +174,9 @@ public class AutoTrackStarter {
                         .log("Failed to loading service: {}, {}", serviceName, e);
             }
         }
+
+        // 之後放進 ./files 的檔案自動加入清單
+        new SharedFiles(new File("./files"), resourceMap, configs, app::updateResource).start();
 
         // Start HTTP Request Server instead of folder monitoring
         logger.atInfo().log("Starting HTTP Request Server instead of folder monitoring");

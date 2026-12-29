@@ -114,6 +114,26 @@
   .datatbl { max-height: 520px; overflow: auto; margin: 8px 0; font-weight: 400; }
   .datatbl th { position: sticky; top: 0; background: var(--surface); }
   .datatbl td.long { white-space: normal; min-width: 260px; max-width: 420px; overflow-wrap: anywhere; }
+  .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border-strong); }
+  .tabs button { min-height: 44px; padding: 0 18px; border: 0; border-bottom: 3px solid transparent; background: none; color: var(--muted);
+    font: inherit; font-weight: 600; cursor: pointer; }
+  .tabs button[aria-selected="true"] { color: var(--primary); border-bottom-color: var(--primary); }
+  [role="tabpanel"] { display: grid; gap: 20px; min-width: 0; }
+  #aiform { display: grid; gap: 12px; padding: 12px 0 4px; max-width: 760px; }
+  #aiform label { display: grid; gap: 4px; font-size: 14px; color: var(--muted); }
+  #aiform select, #aiform textarea { padding: 8px 10px; border-radius: var(--radius-sm); border: 1px solid var(--border-strong);
+    background: var(--surface); color: var(--text); font: inherit; width: 100%; }
+  #aiform select { min-height: 40px; max-width: 320px; }
+  #aiform textarea { resize: vertical; min-height: 64px; }
+  #ai-msg:empty { display: none; }
+  .qa { border-top: 1px solid var(--border); padding: 14px 0; }
+  .qa:first-child { border-top: 0; }
+  .qa-h { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
+  .qa .q { font-weight: 600; margin: 4px 0; overflow-wrap: anywhere; }
+  .qa .a { overflow-wrap: anywhere; max-width: 80ch; }
+  .qa .a p, .qa .a ul, .qa .a ol, .qa .a h3 { margin: 8px 0; }
+  .qa .a h3 { font-size: 16px; }
+  .qa .a code { font-family: var(--mono); font-size: 13px; }
   pre.raw { white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.5 var(--mono); margin: 8px 0; max-height: 520px; overflow: auto; }
 </style>
 </head>
@@ -121,7 +141,7 @@
 <main>
   <header>
     <div>
-      <h1>HiBA 讀檔</h1>
+      <h1>HiBA 讀檔・問 AI</h1>
       <div class="muted small" id="updated">載入中…</div>
     </div>
     <nav class="pages" aria-label="頁面">
@@ -130,12 +150,40 @@
       <a class="btn" href="/chain">區塊鏈紀錄</a>
       <a class="btn" href="/besu">區塊鏈狀態</a>
       <a class="btn" href="/gov">治理投票</a>
-      <a class="btn" href="/files" aria-current="page">讀檔</a>
+      <a class="btn" href="/files" aria-current="page">讀檔・問 AI</a>
     </nav>
   </header>
 
   <div id="banner" class="banner warn" role="status" aria-live="polite" hidden></div>
 
+  <div class="tabs" role="tablist" aria-label="功能">
+    <button type="button" role="tab" id="tab-files" aria-controls="p-files" aria-selected="true">讀檔</button>
+    <button type="button" role="tab" id="tab-ai" aria-controls="p-ai" aria-selected="false" tabindex="-1">問 AI</button>
+  </div>
+
+  <div id="p-ai" role="tabpanel" aria-labelledby="tab-ai" hidden>
+    <section class="panel" aria-labelledby="h-ask">
+      <div class="panel-h"><h2 id="h-ask">問 AI</h2><span class="muted small">選一台節點，那台的 AI 會查它自己的檔案和系統後回答</span></div>
+      <div class="panel-b">
+        <form id="aiform">
+          <label>要問哪一台<select id="ai-to"><option value="">載入中…</option></select></label>
+          <label>問題（最多 100 個字）<textarea id="ai-q" rows="2" maxlength="100" required placeholder="例如：目前有哪些未付款的發票？"></textarea></label>
+          <div class="acts"><button class="btn primary" type="submit" id="ai-send" disabled>送出</button></div>
+        </form>
+        <div id="ai-msg" class="banner" role="status" aria-live="polite"></div>
+        <p class="hint">通常要 1 到 4 分鐘。關掉這個頁面不影響對方回答，再打開就會繼續取得結果。回答由 AI 產生，重要數字請再核對。</p>
+      </div>
+    </section>
+    <section class="panel" aria-labelledby="h-qa">
+      <div class="panel-h"><h2 id="h-qa">問答紀錄</h2><button class="btn sm" type="button" id="ai-clear">清除已完成的</button></div>
+      <div class="panel-b">
+        <div id="ai-list"><p class="muted">載入中…</p></div>
+        <p class="hint">紀錄存在這個瀏覽器，7 天後自動刪除。回答問題的節點也會保留一份 7 天。</p>
+      </div>
+    </section>
+  </div>
+
+  <div id="p-files" role="tabpanel" aria-labelledby="tab-files">
   <section class="tiles" aria-label="摘要">
     <div class="tile"><div class="n" id="t-node">–</div><div class="l">這台節點（讀檔的發起者）</div><div class="sub muted" id="t-node-sub"></div></div>
     <div class="tile"><div class="n" id="t-total">–</div><div class="l">讀檔紀錄（全部）</div><div class="sub muted">存在這台的 ~/HiBA/response/</div></div>
@@ -196,6 +244,7 @@
       </table>
     </div>
   </section>
+  </div>
 </main>
 
 <script>
@@ -205,6 +254,8 @@ const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const short = (h) => (h && h.length > 20 ? h.slice(0, 16) + "…" : h || "");
 const fmtTime = (ms) => (ms ? new Date(ms).toLocaleString("zh-TW", { hour12: false }) : "–");
+
+const AI_QUERY = /^(ai\d{1,3})\/(ask|result)$/;
 
 const VERDICT = {
   VERIFIED: ["b-ok", "✓ 驗證通過", "收到的內容和來源一致，鏈上有紀錄，資訊也一致"],
@@ -348,6 +399,7 @@ async function loadAvail() {
     const d = await r.json();
     const nodes = (d.nodes || []).slice().sort((a, b) => String(a.name).localeCompare(String(b.name)));
     const me = $("t-node").textContent;
+    aiTargets(nodes, me);
     $("avail").innerHTML = nodes.map((n) => {
       const { files, more } = parseFiles((n.resources || {}).fileName);
       const status = n.status === "online" ? '<span class="badge b-ok">在線</span>' : `<span class="badge b-plain">${n.status === "offline" || !n.status ? "離線" : esc(n.status)}</span>`;
@@ -357,7 +409,8 @@ async function loadAvail() {
       return `<tr><td>${esc(n.name)}${n.name === me ? ' <span class="badge b-plain">這台</span>' : ""}</td><td>${status}</td><td class="wrap">${list}</td></tr>`;
     }).join("") || '<tr><td colspan="3" class="muted">沒有節點資料</td></tr>';
     $("avail-data").innerHTML = nodes.map((n) => {
-      const { files: queries, more } = parseFiles((n.resources || {}).dataSource);
+      const parsed = parseFiles((n.resources || {}).dataSource), more = parsed.more;
+      const queries = parsed.files.filter((q) => !AI_QUERY.test(q)); // 問 AI 有自己的分頁
       if (!queries.length) return "";
       const on = n.status === "online";
       const title = !LOCAL ? "要透過 SSH 通道開這個頁面才能讀取" : on ? "由這台讀取" : "節點離線，現在讀不到";
@@ -366,6 +419,7 @@ async function loadAvail() {
         <td class="wrap"><div class="filelist">${queries.map((q) => `<button class="btn sm" type="button" data-q="${esc(q)}" ${LOCAL && on ? "" : "disabled"} title="${title}">${esc(q)}</button>`).join("")}${more ? '<span class="muted small">…還有更多，請直接輸入</span>' : ""}</div></td></tr>`;
     }).join("") || '<tr><td colspan="3" class="muted">沒有節點開放資料查詢</td></tr>';
   } catch (e) {
+    if (!$("ai-to").value) $("ai-to").innerHTML = '<option value="">讀不到節點狀態</option>';
     $("avail").innerHTML = $("avail-data").innerHTML = `<tr><td colspan="3" class="muted">讀不到節點狀態：${esc(e.message)}</td></tr>`;
   }
 }
@@ -530,12 +584,231 @@ async function readFile(name) {
 if (!LOCAL) {
   const b = $("banner");
   b.hidden = false;
-  b.innerHTML = "這個頁面是直接連到節點開的，只能看紀錄。節點只接受本機送出的讀取請求，要讀檔案或資料請在電腦上執行 <code>hiba_ctl.sh files-ui &lt;節點&gt;</code>，用它開的網址操作。";
+  b.innerHTML = `這個頁面是直接連到節點開的，只能看紀錄。節點只接受本機送出的讀取請求，要讀檔、讀資料或問 AI：如果你就在這台電腦上，請改開 <a href="http://127.0.0.1:${esc(location.port || 80)}/files${location.hash === "#ai" ? "#ai" : ""}">http://127.0.0.1:${esc(location.port || 80)}/files</a>；在別台電腦上請執行 <code>hiba_ctl.sh files-ui &lt;節點&gt;</code>，用它開的網址操作。`;
   for (const id of ["readbtn", "fname", "databtn", "dq", "dp"]) $(id).disabled = true;
 }
 $("t-node-sub").textContent = LOCAL ? "本機／SSH 通道：可以讀檔" : "直接連線：只能看";
 $("reload").addEventListener("click", () => { loadReads(); loadAvail(); });
-loadReads().then(loadAvail);
+loadReads().then(loadAvail).then(aiResume);
+setInterval(() => { if (!document.hidden) loadAvail().then(aiResume); }, 60000);
+
+/* ===== 分頁 ===== */
+function showTab(name) {
+  for (const t of ["files", "ai"]) {
+    const on = t === name;
+    $("p-" + t).hidden = !on;
+    $("tab-" + t).setAttribute("aria-selected", String(on));
+    $("tab-" + t).tabIndex = on ? 0 : -1;
+  }
+}
+for (const t of ["files", "ai"]) {
+  $("tab-" + t).addEventListener("click", () => { history.replaceState(null, "", t === "ai" ? "#ai" : location.pathname); showTab(t); });
+  $("tab-" + t).addEventListener("keydown", (ev) => {
+    if (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight") return;
+    const other = $("tab-" + (t === "ai" ? "files" : "ai"));
+    other.focus();
+    other.click();
+  });
+}
+window.addEventListener("hashchange", () => showTab(location.hash === "#ai" ? "ai" : "files"));
+showTab(location.hash === "#ai" ? "ai" : "files");
+
+/* ===== 問 AI：問題用 getData 任務送到對方節點的 AI（ai…/ask），再定時問結果（ai…/result） ===== */
+const AI_KEEP = 7 * 86400e3, AI_WAIT = 45 * 60e3;
+const AI_STATE = { sending: "送出中", waiting: "排隊中", running: "AI 查資料中", done: "完成", failed: "失敗" };
+const aiPolling = new Set();
+let aiNodes = {};
+
+const aiKey = () => "hiba-ai:" + $("t-node").textContent; // SSH 通道開不同節點時網址可能相同，紀錄要分開
+function aiLoad() {
+  try {
+    const list = JSON.parse(localStorage.getItem(aiKey())) || [];
+    return Array.isArray(list) ? list.filter((j) => Date.now() - j.time < AI_KEEP) : [];
+  } catch (e) { return []; }
+}
+function aiSave(list) {
+  try { localStorage.setItem(aiKey(), JSON.stringify(list.slice(0, 100))); } catch (e) { aiMsg("瀏覽器存不下問答紀錄，請清除已完成的紀錄", true); }
+  aiDraw(list);
+}
+/** 改一筆紀錄；已經被刪掉就回 false。每次重讀，另一個分頁的修改才不會被蓋掉 */
+function aiPatch(id, change) {
+  const list = aiLoad(), j = list.find((x) => x.id === id);
+  if (!j) return false;
+  Object.assign(j, change);
+  aiSave(list);
+  return true;
+}
+function aiMsg(text, bad) {
+  $("ai-msg").className = "banner " + (bad ? "err" : "warn");
+  $("ai-msg").textContent = text;
+}
+
+function aiTargets(nodes, me) {
+  aiNodes = {};
+  for (const n of nodes) {
+    if (n.status !== "online") continue;
+    for (const q of parseFiles((n.resources || {}).dataSource).files) {
+      const m = AI_QUERY.exec(q);
+      if (m && m[2] === "ask") aiNodes[m[1]] = n.name;
+    }
+  }
+  const sel = $("ai-to"), old = sel.value, keys = Object.keys(aiNodes).sort();
+  const html = keys.map((s) => `<option value="${esc(s)}">${esc(aiNodes[s])}${aiNodes[s] === me ? "（這台）" : ""}</option>`).join("")
+    || '<option value="">目前沒有節點的 AI 在線上</option>';
+  if (sel.dataset.html !== html) { sel.innerHTML = sel.dataset.html = html; if (aiNodes[old]) sel.value = old; }
+  $("ai-send").disabled = !LOCAL || !keys.length || me === "–"; // 不知道這台是誰時，紀錄會存錯地方
+}
+
+/** 送一個 getData 任務。失敗時丟出錯誤：retry = 可以再試（送出問題時不重試，避免同一題問兩次） */
+async function aiCall(source, query, params) {
+  const fail = (msg, retry) => Object.assign(new Error(msg), { retry });
+  let d;
+  try {
+    const r = await fetch("/", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ serviceName: "getData", requestName: "getData", source, query, params }) });
+    d = await r.json();
+  } catch (e) { throw fail("連不上這台的 HiBA", true); }
+  if (!d.success) {
+    const err = String((d.error || {}).message || d.message || "沒有錯誤訊息");
+    const m = /returned HTTP \d+.*?"error": "([^"]+)"/.exec(err);
+    if (m) throw fail(m[1], false); // 對方的 AI 明確拒絕
+    if (/cannot connect/.test(err)) throw fail("對方的 AI 沒有在執行", true);
+    if (/Timeout/.test(err)) throw fail("HiBA 等不到回覆（對方離線，或在線的 Validator 不夠）", true);
+    throw Object.assign(fail(errText(err), true), { unsent: /not connected to a broker/.test(err) });
+  }
+  const x = d.data || {};
+  if (x.verified !== true) throw fail("回答的雜湊不吻合，不顯示內容", false);
+  try { return x.json || JSON.parse(x.body); } catch (e) { throw fail("對方的回覆格式不正確", false); }
+}
+
+async function aiPoll(id) {
+  if (aiPolling.has(id)) return;
+  aiPolling.add(id);
+  try {
+    for (;;) {
+      const j = aiLoad().find((x) => x.id === id);
+      if (!j || !j.remote || j.state === "done" || j.state === "failed") return;
+      const age = Date.now() - j.time;
+      try {
+        const r = await aiCall(j.source, "result", { id: j.remote });
+        if (r.state === "done" || r.state === "failed") {
+          aiPatch(id, { state: r.state, note: "", answer: r.answer, error: r.error, files: r.files || [], seconds: r.seconds });
+          return;
+        }
+        if ((r.state !== j.state || j.note) && !aiPatch(id, { note: "", state: r.state === "running" ? "running" : "waiting" })) return;
+      } catch (e) {
+        if (!e.retry) { aiPatch(id, { state: "failed", note: "", error: e.message }); return; }
+        if (e.message !== j.note) aiPatch(id, { note: e.message }); // 對方已經收到問題，斷線時繼續等，不要丟掉答案
+      }
+      if (age > AI_WAIT) { aiPatch(id, { state: "failed", note: "", error: "等太久，已放棄；對方可能還在處理" }); return; }
+      await new Promise((ok) => setTimeout(ok, age < 60000 ? 6000 : 15000)); // 每次查詢都是一個任務，久了就查慢一點
+    }
+  } finally { aiPolling.delete(id); }
+}
+
+/** 打開頁面時、以及每分鐘：繼續等還沒答完的 */
+let aiShown = null;
+function aiResume() {
+  if (!LOCAL) return;
+  const list = aiLoad();
+  for (const j of list) {
+    if (j.state === "sending" && Date.now() - j.time > 300000) Object.assign(j, { state: "failed", error: "送出時頁面被關閉，不確定對方有沒有收到，請重送" });
+  }
+  const now = JSON.stringify(list);
+  if (now !== aiShown) { aiShown = now; aiSave(list); } // 沒變就不重畫，免得打斷閱讀和選取
+  for (const j of list) if (j.remote && (j.state === "waiting" || j.state === "running")) aiPoll(j.id);
+}
+
+$("aiform").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const source = $("ai-to").value, q = $("ai-q").value.trim().replace(/\s*\n\s*/g, " ");
+  if (!LOCAL || !source || !q) return;
+  const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  $("ai-msg").textContent = "";
+  $("ai-send").disabled = true;
+  aiSave([{ id, time: Date.now(), source, node: aiNodes[source], q, state: "sending" }, ...aiLoad()]);
+  try {
+    let r;
+    for (let n = 1; ; n++) {
+      try { r = await aiCall(source, "ask", { q }); break; } catch (e) {
+        if (!e.unsent || n >= 8) throw e;
+        await new Promise((ok) => setTimeout(ok, 5000)); // 剛斷線、正在重連：問題確定還沒送出，可以重送
+      }
+    }
+    if (!r.id) throw new Error("對方的回覆格式不正確");
+    aiPatch(id, { remote: String(r.id), state: "waiting" });
+    $("ai-q").value = "";
+    aiPoll(id);
+  } catch (e) {
+    aiPatch(id, { state: "failed", error: e.message });
+    aiMsg("沒有送出：" + e.message, true);
+  } finally { $("ai-send").disabled = !Object.keys(aiNodes).length; }
+});
+$("ai-q").addEventListener("keydown", (ev) => {
+  if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); $("aiform").requestSubmit(); }
+});
+
+// 回答是 AI 寫的：只用 textContent 組畫面，不當成 HTML
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+function aiInline(parent, s) {
+  for (const t of s.split(/(\*\*[^*]+\*\*|`[^`]+`)/)) {
+    if (/^\*\*[^*]+\*\*$/.test(t)) parent.append(el("strong", "", t.slice(2, -2)));
+    else if (/^`[^`]+`$/.test(t)) parent.append(el("code", "", t.slice(1, -1)));
+    else if (t) parent.append(t);
+  }
+  return parent;
+}
+function aiRender(box, text) {
+  const lines = String(text).split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i].trim(); let m;
+    if (!l || /^(-{3,}|\*{3,})$/.test(l)) continue;
+    if (l.startsWith("|") && /^\|[\s:|-]+\|?$/.test((lines[i + 1] || "").trim())) {
+      const table = el("table"), wrap = el("div", "datatbl"); let head = true;
+      for (; i < lines.length && lines[i].trim().startsWith("|"); i++) {
+        if (/^\|[\s:|-]+\|?$/.test(lines[i].trim())) { head = false; continue; }
+        const tr = el("tr");
+        for (const c of lines[i].trim().replace(/^\||\|$/g, "").split("|")) tr.append(aiInline(el(head ? "th" : "td"), c.trim()));
+        table.append(tr);
+      }
+      i--; wrap.append(table); box.append(wrap);
+    } else if ((m = l.match(/^#{1,6}\s+(.*)/))) box.append(aiInline(el("h3"), m[1]));
+    else if ((m = l.match(/^([-*•]|\d+[.)])\s+(.*)/))) {
+      const kind = /\d/.test(m[1]) ? "OL" : "UL";
+      let list = box.lastElementChild;
+      if (!list || list.tagName !== kind) { list = el(kind); if (kind === "OL") list.start = parseInt(m[1]); box.append(list); }
+      list.append(aiInline(el("li"), m[2]));
+    } else box.append(aiInline(el("p"), l));
+  }
+}
+function aiDraw(list) {
+  const box = $("ai-list");
+  box.replaceChildren();
+  $("ai-clear").disabled = !list.some((j) => j.state === "done" || j.state === "failed");
+  if (!list.length) { box.append(el("p", "muted", LOCAL ? "還沒有問過問題" : "只有在節點本機開啟時才看得到問答紀錄")); return; }
+  for (const j of list) {
+    const item = el("article", "qa"), head = el("div", "qa-h"), info = el("div", "acts");
+    const over = j.state === "done" || j.state === "failed";
+    info.append(el("span", "badge " + (j.state === "done" ? "b-ok" : j.state === "failed" ? "b-bad" : "b-warn"), AI_STATE[j.state] || j.state),
+      el("span", "muted small", `問 ${j.node || j.source}・${fmtTime(j.time)}${over && j.seconds != null ? `・${j.seconds} 秒` : ""}`));
+    head.append(info);
+    if (j.state !== "sending") {
+      const del = el("button", "btn sm", "刪除");
+      del.type = "button";
+      del.setAttribute("aria-label", "刪除這筆問答：" + j.q);
+      del.addEventListener("click", () => aiSave(aiLoad().filter((x) => x.id !== j.id)));
+      head.append(del);
+    }
+    item.append(head, el("p", "q", j.q));
+    if (j.state === "done") { const a = el("div", "a"); aiRender(a, j.answer || ""); item.append(a); }
+    if (j.state === "failed") item.append(el("p", "muted", j.error || "沒有錯誤訊息"));
+    if (j.note) item.append(el("p", "muted small", "暫時取不到結果，會自動重試：" + j.note));
+    if ((j.files || []).length) item.append(el("p", "muted small", "讀了：" + j.files.map((f) => typeof f === "string" ? f : JSON.stringify(f)).join("、")));
+    box.append(item);
+  }
+}
+$("ai-clear").addEventListener("click", () => aiSave(aiLoad().filter((j) => j.state !== "done" && j.state !== "failed")));
+if (!LOCAL) { for (const id of ["ai-to", "ai-q", "ai-send"]) $(id).disabled = true; aiDraw([]); }
 setInterval(loadReads, 30000);
 </script>
 </body>

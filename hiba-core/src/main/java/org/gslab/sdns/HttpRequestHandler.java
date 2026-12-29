@@ -102,6 +102,20 @@ public class HttpRequestHandler extends SimpleChannelInboundHandler<FullHttpRequ
                 && a.getAddress().isLoopbackAddress();
     }
 
+    /**
+     * 本機連線不一定是這台的使用者：在這台的瀏覽器開到惡意網站時，請求也是從 127.0.0.1 來的。
+     * Host 要是本機（擋 DNS rebinding）；瀏覽器帶了 Origin 時要和 Host 相同（擋別的網站送來的表單）。
+     */
+    static boolean isLocalRequest(String host, String origin) {
+        if (host != null) {
+            String h = host.trim().toLowerCase().replaceFirst(":[0-9]{1,5}$", "");
+            if (!h.equals("localhost") && !h.equals("127.0.0.1") && !h.equals("[::1]")) {
+                return false;
+            }
+        }
+        return origin == null || (host != null && origin.trim().equalsIgnoreCase("http://" + host.trim()));
+    }
+
     @Override
     protected void channelRead0(ChannelHandlerContext ctx, FullHttpRequest request) throws Exception {
         // Generate requestId first - never null from this point
@@ -127,6 +141,18 @@ public class HttpRequestHandler extends SimpleChannelInboundHandler<FullHttpRequ
                         HttpResponseStatus.FORBIDDEN,
                         "Tasks are accepted from this machine only; run the request on the node itself (curl http://localhost:"
                                 + HiBAInitial.HTTP_REQUEST_PORT + "/)",
+                        requestId);
+                return;
+            }
+
+            if (!isLocalRequest(
+                    request.headers().get(HttpHeaderNames.HOST), request.headers().get(HttpHeaderNames.ORIGIN))) {
+                logger.atWarn().log("Rejected a request sent by another website (Host {}, Origin {})",
+                        request.headers().get(HttpHeaderNames.HOST), request.headers().get(HttpHeaderNames.ORIGIN));
+                sendErrorResponse(
+                        ctx,
+                        HttpResponseStatus.FORBIDDEN,
+                        "Requests must use a localhost address and come from this node's own page",
                         requestId);
                 return;
             }
