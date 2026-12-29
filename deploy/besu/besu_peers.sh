@@ -8,7 +8,10 @@
 #        static-nodes.json 不存在時先建立：--seed 給的 enode，沒給就用 compose 裡的 bootnodes。
 #        已經改過就不會再改（可以重複執行）；一次只對一台執行，等它追上再做下一台（Validator 不能同時停兩台以上）。
 #   bash besu_peers.sh init --p2p-host <這台的 IP> --bootnodes <enode,...> [--image hyperledger/besu:26.11.0]
-#        新節點：依 docker-compose.node.yml 產生 ~/besu/docker-compose.yml（~/besu/genesis.json 要先放好，不會啟動）
+#        新節點：依 docker-compose.node.yml 產生 ~/besu/docker-compose.yml（~/besu/genesis.json 要先放好，不會啟動），
+#        並裝好「鏈停住時自動恢復」（besu_watchdog.py）
+#   bash besu_peers.sh watchdog
+#        只安裝或更新「鏈停住時自動恢復」（現有的節點用）
 #   bash besu_peers.sh status
 #        目前的 peers（admin_peers）、static-nodes.json 與 compose 設定
 set -uo pipefail
@@ -64,6 +67,18 @@ for p in r.get("result", []):
     fi
 }
 
+install_watchdog() { # install_watchdog [--no-check]：複製到 ~/besu 並加進 crontab；只同步的節點裝了也不會重啟
+    local f
+    for f in besu_watchdog.py qbft_rpc.py; do
+        [ -f "$SCRIPT_DIR/$f" ] || { warn "缺少 $SCRIPT_DIR/$f，沒有安裝自動恢復"; return 1; }
+        [ "$SCRIPT_DIR" -ef "$DIR" ] || install -m 755 "$SCRIPT_DIR/$f" "$DIR/$f" || { warn "寫不進 $DIR/$f"; return 1; }
+    done
+    command -v crontab >/dev/null || { warn "沒有 crontab（sudo apt install cron），裝好後執行：bash $0 watchdog"; return 1; }
+    docker ps >/dev/null 2>&1 || warn "這個帳號不能用 docker，自動恢復不會有作用：sudo usermod -aG docker $USER，再重新登入"
+    if python3 "$DIR/besu_watchdog.py" install "$@" >/dev/null; then ok "鏈停住時會自動恢復（紀錄：$DIR/watchdog.log）"
+    else warn "自動恢復沒有裝好，修正後執行：bash $0 watchdog"; return 1; fi
+}
+
 cmd_init() {
     local host="" boot="" image="hyperledger/besu:26.11.0"
     while [ $# -gt 0 ]; do
@@ -84,6 +99,7 @@ cmd_init() {
     [ -f "$STATIC" ] || { echo "[" > "$STATIC"; echo "]" >> "$STATIC"; }
     # 先放 bootnodes；HiBA 換新版後會改寫成完整名單
     grep -q enode:// "$STATIC" || seed_file "$boot"
+    install_watchdog --no-check || true   # 失敗不影響 Besu
     echo "  啟動：cd $DIR && docker compose up -d"
 }
 
@@ -165,5 +181,6 @@ case "${1:-}" in
     apply) shift; cmd_apply "$@" ;;
     init) shift; cmd_init "$@" ;;
     status) cmd_status ;;
+    watchdog) install_watchdog ;;
     *) sed -n '2,16p' "$0" ;;
 esac

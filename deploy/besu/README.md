@@ -10,6 +10,7 @@ Hyperledger Besu 私有鏈上（QBFT 共識、零手續費、資料存在硬碟�
 | `update_env.sh` | Pi | 把 Pi 與節點範本的 env.json 換成新鏈的設定 |
 | `deploy_validator_registry.sh` | 有 Foundry 的 x86 機器 | 部署 ValidatorRegistry（M1 授權簽章的 Validator 名單），用同一把管理員私鑰 |
 | `rebuild_contracts.sh` | Pi（sudo，Foundry） | 鏈清空重建後，把 3 份合約部署回原本的位址，依匯出檔重新登記設備（見「重建鏈」） |
+| `besu_watchdog.py` | 每台 Validator | 鏈停住時自動恢復（見「鏈停住時自動恢復」） |
 
 ## 步驟
 
@@ -155,6 +156,27 @@ bash ~/besu/besu_peers.sh status            # compose、static-nodes.json、admi
 **恢復慢的原因**：QBFT 每一輪逾時從 `requesttimeoutseconds`（4 秒）開始、每輪加倍。停了約 4 分鐘時已在第 7 輪（約 8.5 分鐘），
 人數湊回來後也要等這一輪到期；若該輪的提議者正好是停機的那台，還要再等下一輪。停越久恢復越久。
 
+### 鏈停住時自動恢復（`besu_watchdog.py`）
+
+QBFT 逾時加倍是正常設計，但虛擬機常開關、分批啟動時，各台輪次會錯開，要等很久。每台 Validator 用 crontab 每 5 分鐘檢查：
+最新區塊超過「空區塊間隔 + 60 秒」沒前進，且連得到的 Validator（含自己）達到 ⌈2n/3⌉ 台，隔 40 秒再確認一次，
+就在該時段第 50 秒重啟自己的 Besu。各台時鐘同步，所以會一起從第 0 輪開始，不需要總指揮。
+
+新節點由 `besu_peers.sh init` 自動裝好；現有節點用下面第一行。帳號要在 docker 群組，不需要 sudo。
+
+```bash
+bash besu_peers.sh watchdog                 # 安裝或更新
+python3 ~/besu/besu_watchdog.py status      # 只看狀態
+python3 ~/besu/besu_watchdog.py uninstall
+```
+
+- 在線人數不夠時不重啟，只在 `~/besu/watchdog.log` 記一次；人數不夠要把節點開回來。
+- 同一個區塊試 4 次沒恢復，之後只在整點和 30 分再試。
+- 重啟時，還沒寫進區塊的交易可能消失，要由送出的程式重送。
+- 每台 Validator 都要裝，沒裝的那台不會一起重啟。只同步的節點裝了也不會重啟，投票成為 Validator 後才開始作用。
+- 測試：`python3 test_besu_watchdog.py`。
+- 2026-12-29 實測：鏈停在 2538 塊約 2 小時（各台輪次為 6 和 10），5 台在 13:55:49–50 一起重啟，13:56:02 出第 2539 塊。
+
 ### 歷史
 
 - 鏈 1（2026-12-03 上午）：173 先以只同步節點追上舊鏈（59 萬塊，約 25 分鐘），根站點改讀它；停 Pi 的 Besu 時根站點仍讀得到鏈。
@@ -167,7 +189,7 @@ bash ~/besu/besu_peers.sh status            # compose、static-nodes.json、admi
 - Pi 的 compose 用 `hyperledger/besu:latest`（目前是 26.11.0），其他台固定 26.11.0；Pi 重建容器時可能換版。要換版時全部一起換。
 - `setup_besu.sh` 產生的是「Pi 上 1～4 個 Validator」的舊架構，沒有上面這些設定；新增機器用 `besu_peers.sh init`。
 - 8545、30303 都對整個區網開放，沒有節點白名單；開到公網前要先加（見 `docs/TARGET_ARCHITECTURE.md`）。
-- 停機後恢復慢：可考慮調低 `requesttimeoutseconds`（要換 genesis transitions、全部重啟）。
+- 停機後恢復慢：已由 `besu_watchdog.py` 處理。另一個選項是 Besu 的實驗功能 `--Xqbft-enable-early-round-change`（收到 f+1 台的較高輪次就跟上），還沒試。
 - `--sync-mode=FULL` 加 Bonsai 會關掉 trie log 上限（log：`Forcing --bonsai-limit-trie-logs-enabled=false`），區塊少時影響不大。
 - 新設備免同步（快照複製）還沒做。
 

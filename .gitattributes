@@ -2,3 +2,4 @@
 *.sh text eol=lf
 # AI 問答的程式也在 Linux 上執行
 deploy/hiba_dist/ai/** text eol=lf
+deploy/besu/*.py text eol=lf
