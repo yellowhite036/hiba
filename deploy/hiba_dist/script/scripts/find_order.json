@@ -1,0 +1,20 @@
+{
+  "name": "查訂單",
+  "system": "dolibarr",
+  "variables": {
+    "單號": { "default": "CO7001-0020", "pattern": "[A-Z0-9-]{3,30}" }
+  },
+  "steps": [
+    { "do": "open", "path": "/" },
+    { "do": "click", "role": "link", "name": "Commerce" },
+    { "do": "click", "css": "a[href^='/commande/list.php?leftmenu=orders']" },
+    { "do": "fill", "css": "input[name='search_ref']", "value": "{單號}" },
+    { "do": "press", "css": "input[name='search_ref']", "key": "Enter" },
+    { "do": "click", "role": "link", "name": "{單號}" },
+    { "do": "read", "as": "訂單標題", "css": ".refid" },
+    { "do": "read", "as": "狀態", "css": ".statusref" },
+    { "do": "read", "as": "日期", "row": "Date" },
+    { "do": "read", "as": "未稅金額", "row": "Montant HT" },
+    { "do": "read", "as": "含稅金額", "row": "Montant TTC" }
+  ]
+}

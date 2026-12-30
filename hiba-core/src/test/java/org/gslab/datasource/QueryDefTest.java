@@ -96,6 +96,21 @@ class QueryDefTest {
     }
 
     @Test
+    @DisplayName("maxLength：只有寫了的文字參數放寬，超過或寫錯都拒絕")
+    void maxLength() {
+        QueryDef d = q("{\"path\":\"/a\",\"method\":\"POST\",\"body\":{\"s\":\"{s}\",\"t\":\"{t}\"},\"params\":{"
+                + "\"s\":{\"type\":\"string\",\"pattern\":\"x+\",\"maxLength\":3000},"
+                + "\"t\":{\"type\":\"string\",\"pattern\":\"x+\",\"required\":false}}}");
+        assertThat(d.checkParams(Map.of("s", "x".repeat(3000)))).containsOnlyKeys("s");
+        assertThatThrownBy(() -> d.checkParams(Map.of("s", "x".repeat(3001)))).hasMessageContaining("longer than 3000");
+        assertThatThrownBy(() -> d.checkParams(Map.of("s", "x", "t", "x".repeat(129)))).hasMessageContaining("longer than 128");
+        for (String m : new String[] {"0", "-1", "4001"}) {
+            bad("{\"path\":\"/a\",\"params\":{\"s\":{\"type\":\"string\",\"pattern\":\"x\",\"maxLength\":" + m + "}}}", "maxLength");
+        }
+        bad("{\"path\":\"/a\",\"params\":{\"n\":{\"type\":\"int\",\"maxLength\":10}}}", "maxLength");
+    }
+
+    @Test
     @DisplayName("不收參數的查詢：帶任何參數都拒絕")
     void noParams() {
         QueryDef d = q("{\"path\":\"/a\"}");

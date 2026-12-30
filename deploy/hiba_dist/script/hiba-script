@@ -1,0 +1,24 @@
+#!/usr/bin/env python3
+"""把操作腳本放進 HiBA 的 request，送到另一台執行。用法：hiba-script <節點，例如 141> <腳本.json> [變數=值 ...]；加 --show 只印出 request 不送出"""
+import json, os, sys
+sys.path[:0] = [os.path.expanduser("~/.local/lib/ai_erp"), os.path.join(os.path.dirname(os.path.realpath(__file__)), "../ai")]
+import hiba_link
+a = [x for x in sys.argv[1:] if x != "--show"]
+if len(a) < 2 or not a[0].isdigit() or any("=" not in x for x in a[2:]):
+    sys.exit(__doc__)
+with open(a[1], encoding="utf-8") as f:
+    script = json.dumps(json.load(f), ensure_ascii=False, separators=(",", ":"))
+params = {"script": script}
+if a[2:]:
+    params["variables"] = json.dumps(dict(x.split("=", 1) for x in a[2:]), ensure_ascii=False)
+if "--show" in sys.argv:
+    print(json.dumps({"serviceName": "getData", "requestName": "getData", "source": "script" + a[0], "query": "run", "params": params}, ensure_ascii=False, indent=2)); sys.exit()
+if len(json.dumps(params, ensure_ascii=False)) > 4000:
+    sys.exit("腳本太長，一次最多約 4000 字")
+try:
+    r, node = hiba_link.call("script" + a[0], "run", params)
+except hiba_link.LinkError as e:
+    sys.exit(f"沒有完成：{e}")
+print(f"{node} 執行「{r.get('script')}」完成，{r.get('seconds')} 秒，雜湊驗證通過")
+for k, v in r["result"].items():
+    print(f"  {k}：{v}")

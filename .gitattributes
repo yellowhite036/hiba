@@ -3,3 +3,6 @@
 # AI 問答的程式也在 Linux 上執行
 deploy/hiba_dist/ai/** text eol=lf
 deploy/besu/*.py text eol=lf
+
+# 會複製到 Linux 節點執行
+deploy/hiba_dist/script/** text eol=lf

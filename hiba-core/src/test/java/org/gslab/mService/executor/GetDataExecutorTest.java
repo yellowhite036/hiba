@@ -24,6 +24,7 @@ class GetDataExecutorTest {
     static HttpServer server;
     static DataSourceConfig config;
     static volatile String lastQuery;
+    static volatile String lastBody;
 
     @BeforeAll
     static void start() throws Exception {
@@ -45,6 +46,16 @@ class GetDataExecutorTest {
                 o.write(b);
             }
         });
+        server.createContext("/run", ex -> {
+            lastBody = new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+            boolean ok = !lastBody.contains("BAD");
+            byte[] b = (ok ? "{\"ok\":true}" : "{\"error\":\"第 1 步被擋下\"}").getBytes(StandardCharsets.UTF_8);
+            ex.getResponseHeaders().add("Content-Type", "application/json");
+            ex.sendResponseHeaders(ok ? 200 : 422, b.length);
+            try (OutputStream o = ex.getResponseBody()) {
+                o.write(b);
+            }
+        });
         server.start();
         int closed;
         try (ServerSocket s = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
@@ -56,6 +67,9 @@ class GetDataExecutorTest {
                 + "  \"summary\":{\"path\":\"/api/summary\",\"query\":{\"d\":\"{day}\"},"
                 + "             \"params\":{\"day\":{\"type\":\"date\",\"required\":false}}},"
                 + "  \"rows\":{\"path\":\"/api/rows\",\"rows\":\"$.list\",\"returns\":\"Thing\",\"fields\":{\"no\":\"NO\"}},"
+                + "  \"run\":{\"method\":\"POST\",\"path\":\"/run\",\"body\":{\"script\":\"{script}\",\"variables\":\"{variables}\"},"
+                + "    \"params\":{\"script\":{\"type\":\"string\",\"pattern\":\"(?s)\\\\{.*\\\\}\",\"maxLength\":3800},"
+                + "               \"variables\":{\"type\":\"string\",\"pattern\":\"(?s)\\\\{.*\\\\}\",\"required\":false}}},"
                 + "  \"missing\":{\"path\":\"/api/nothing\"},"
                 + "  \"off\":{\"path\":\"/api/summary\",\"disabled\":true}}},"
                 + "\"down\":{\"url\":\"http://127.0.0.1:" + closed + "\",\"queries\":{\"x\":{\"path\":\"/x\"}}}}}"));
@@ -96,6 +110,22 @@ class GetDataExecutorTest {
 
         getDataExecutor.run(task("src", "summary", null), config, "N");
         assertThat(lastQuery).isNull(); // 沒填的選填參數整項拿掉
+    }
+
+    @Test
+    @DisplayName("操作腳本：放在參數裡原樣送到執行服務，{變數} 和引號不會被改掉；服務拒絕時帶回原因")
+    void script() {
+        String script = "{\"name\":\"查訂單\",\"steps\":[{\"do\":\"fill\",\"css\":\"input[name='x']\",\"value\":\"{單號}{script}\"}],\"pad\":\""
+                + "x".repeat(1000) + "\"}";
+        String vars = "{\"單號\":\"CO7001-0020\"}";
+        Map<String, Object> r = getDataExecutor.run(task("src", "run",
+                new JSONObject().put("script", script).put("variables", vars).toString()), config, "N");
+        assertThat(r).containsEntry("success", true);
+        assertThat(new JSONObject(lastBody).getString("script")).isEqualTo(script);
+        assertThat(new JSONObject(lastBody).getString("variables")).isEqualTo(vars);
+        assertThat(error(getDataExecutor.run(task("src", "run",
+                new JSONObject().put("script", "{\"a\":\"BAD\"}").toString()), config, "N"))).contains("422").contains("第 1 步被擋下");
+        assertThat(new JSONObject(lastBody).isNull("variables")).isTrue();
     }
 
     @Test

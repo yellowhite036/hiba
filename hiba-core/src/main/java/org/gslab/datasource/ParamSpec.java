@@ -29,9 +29,11 @@ import org.json.JSONObject;
  * {@code datetime}（ISO 8601）、{@code enum}。{@code required} 預設 true。
  */
 public record ParamSpec(
-        String name, String type, Pattern pattern, List<String> values, Long min, Long max, boolean required) {
+        String name, String type, Pattern pattern, List<String> values, Long min, Long max, boolean required, int maxLength) {
 
     public static final int MAX_STRING_LENGTH = 128;
+    /** 設定裡寫 "maxLength" 可以放寬到這麼長（例如要送操作腳本）；整個 params 另有 GetDataRequest 的上限 */
+    static final int MAX_LENGTH_LIMIT = 4000;
     static final Set<String> TYPES = Set.of("string", "int", "date", "datetime", "enum");
     static final Pattern NAME = Pattern.compile("[A-Za-z][A-Za-z0-9_]{0,31}");
 
@@ -70,7 +72,14 @@ public record ParamSpec(
         }
         Long min = o.has("min") ? o.getLong("min") : null;
         Long max = o.has("max") ? o.getLong("max") : null;
-        return new ParamSpec(name, type, pattern, List.copyOf(values), min, max, o.optBoolean("required", true));
+        int maxLength = MAX_STRING_LENGTH;
+        if (o.has("maxLength")) {
+            maxLength = o.getInt("maxLength");
+            if (!type.equals("string") || maxLength < 1 || maxLength > MAX_LENGTH_LIMIT) {
+                throw new IllegalArgumentException("parameter " + name + ": maxLength is only for string, 1-" + MAX_LENGTH_LIMIT);
+            }
+        }
+        return new ParamSpec(name, type, pattern, List.copyOf(values), min, max, o.optBoolean("required", true), maxLength);
     }
 
     /**
@@ -128,8 +137,8 @@ public record ParamSpec(
             }
             default -> { // string、enum
                 String s = text(value);
-                if (s.length() > MAX_STRING_LENGTH) {
-                    throw new IllegalArgumentException("parameter " + name + " is longer than " + MAX_STRING_LENGTH);
+                if (s.length() > maxLength) {
+                    throw new IllegalArgumentException("parameter " + name + " is longer than " + maxLength);
                 }
                 if (!values.isEmpty() && !values.contains(s)) {
                     throw new IllegalArgumentException("parameter " + name + " must be one of " + values);

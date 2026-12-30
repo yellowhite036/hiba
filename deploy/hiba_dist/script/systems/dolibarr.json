@@ -1,0 +1,18 @@
+{
+  "url": "http://127.0.0.1:8090",
+  "locale": "fr-FR",
+  "post": {
+    "/commande/list.php": {
+      "action": [
+        "",
+        "list"
+      ],
+      "massaction": [
+        "",
+        "0"
+      ]
+    }
+  },
+  "loginField": "input[name=password]",
+  "userField": "input[name=username]"
+}
