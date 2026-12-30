@@ -8,6 +8,8 @@
 #   ai_access.ps1 remote on|off             別台裝置來問時，能不能用這裡開放的內容（預設不能）
 #   ai_access.ps1 remote-status on|off|full 別台能不能查這台的磁碟空間、記憶體、開機時間（預設不能）；full 連程式清單和所有服務都能看
 #   ai_access.ps1 add-service 名稱           別台可以查有沒有在執行的服務；remove-service 收回
+#   ai_access.ps1 plugins                   列出 AI 的插件；plugin-on 名稱、plugin-off 名稱 開關
+#   ai_access.ps1 plugin-add 資料夾          加入別的插件（先關著）；plugin-remove 名稱 移除
 #   ai_access.ps1 clear                     全部收回
 # 加入或移除後馬上生效，不用重新啟動。
 param([string]$Action, [string]$Target, [string]$TestRoot)
@@ -17,7 +19,7 @@ $P = Get-HibaPaths $TestRoot
 $utf8 = New-Object Text.UTF8Encoding $false
 $file = Join-Path $P.AiData 'access.json'
 $sid = if ($TestRoot) { 'S-1-5-32-546' } else { $AiSid }   # 測試時改用 Guests，不影響真正的 AI 帳號
-$actions = 'list', 'scan', 'add-folder', 'remove-folder', 'add-db', 'remove-db', 'remote', 'remote-status', 'add-service', 'remove-service', 'clear'
+$actions = 'list', 'scan', 'add-folder', 'remove-folder', 'add-db', 'remove-db', 'remote', 'remote-status', 'add-service', 'remove-service', 'plugins', 'plugin-on', 'plugin-off', 'plugin-add', 'plugin-remove', 'clear'
 if (-not $TestRoot -and -not (Test-Admin)) { Write-Host '請用系統管理員身分執行（雙擊 ai_access.cmd）'; exit 1 }
 if (-not (Test-Path (Join-Path $P.Ai 'python\python.exe'))) { Write-Host '這台還沒安裝 AI'; exit 1 }
 $env:AI_ACCESS = $file; $env:DB_READERS = Join-Path $P.AiData 'databases.json'
@@ -32,9 +34,16 @@ function Invoke-Py {
     $j = "$out" | ConvertFrom-Json
     foreach ($x in $j) { $x }   # PowerShell 5.1 會把整個清單當成一個物件
 }
+function Invoke-Plugins {
+    $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    $out = & (Join-Path $P.Ai 'python\python.exe') -X utf8 (Join-Path $P.Ai 'app\ai_plugins.py') @args 2>&1
+    $code = $LASTEXITCODE; $ErrorActionPreference = $old
+    if ($code -ne 0) { throw "$($out | Select-Object -Last 1)" }
+    $out | ForEach-Object { Write-Host "  $_" }
+}
 function Read-Access {
     $c = if (Test-Path $file) { Get-Content -Raw -Encoding UTF8 $file | ConvertFrom-Json } else { $null }
-    @{ remote = [bool]($c -and $c.remoteSystemFiles); folders = @(if ($c) { $c.folders }); acl = @(if ($c) { $c.acl }); status = [bool]($c -and $c.remoteStatus); processes = [bool]($c -and $c.remoteProcesses); services = @(if ($c) { $c.remoteServices }) }
+    @{ remote = [bool]($c -and $c.remoteSystemFiles); folders = @(if ($c) { $c.folders | Where-Object { $_ } }); acl = @(if ($c) { $c.acl | Where-Object { $_ } }); status = [bool]($c -and $c.remoteStatus); processes = [bool]($c -and $c.remoteProcesses); services = @(if ($c) { $c.remoteServices | Where-Object { $_ } }) }
 }
 function Save-Access($c) {
     $o = [ordered]@{ remoteSystemFiles = $c.remote; folders = @($c.folders); acl = @($c.acl); remoteStatus = $c.status; remoteProcesses = $c.processes; remoteServices = @($c.services) }
@@ -111,6 +120,11 @@ function Set-Service1([string]$Name, [bool]$Add) {
     $c = Read-Access; $c.services = @($c.services | Where-Object { $_ -ne $Name }); if ($Add) { $c.services += $Name }; Save-Access $c
     Write-Host "  [OK] 別台可以查的服務：$(if ($c.services) { $c.services -join '、' } else { '（沒有）' })" -ForegroundColor Green
 }
+function Switch-Plugin([string]$Name) {
+    $f = Join-Path $P.AiData 'plugins.json'
+    $on = if (Test-Path $f) { @((Get-Content -Raw -Encoding UTF8 $f | ConvertFrom-Json).on) } else { @('system') }
+    Invoke-Plugins $(if ($on -contains $Name) { 'off' } else { 'on' }) $Name
+}
 function Set-Remote([bool]$On) { $c = Read-Access; $c.remote = $On; Save-Access $c; Write-Host "  [OK] 別台來問時：$(if ($On) { '可以用開放的內容' } else { '只能讀固定的資料夾' })" -ForegroundColor Green }
 function Show-Scan {
     Write-Host '正在找執行中的系統，最多約 1 分鐘…'
@@ -125,7 +139,7 @@ function Show-Scan {
     foreach ($x in $pick) { try { if ($x.種類 -eq '資料庫') { Add-Db $x.位置 } else { Add-Folder $x.位置 } } catch { Write-Host "  [失敗] $($_.Exception.Message)" -ForegroundColor Red } }
 }
 function Invoke-One([string]$Do, [string]$What) {
-    if ($Do -in 'add-folder', 'remove-folder', 'add-db', 'remove-db', 'add-service', 'remove-service' -and -not $What) { throw '還要指定路徑或名稱' }
+    if ($Do -in 'add-folder', 'remove-folder', 'add-db', 'remove-db', 'add-service', 'remove-service', 'plugin-on', 'plugin-off', 'plugin-add', 'plugin-remove' -and -not $What) { throw '還要指定路徑或名稱' }
     switch ($Do) {
         'list' { Show-List }
         'scan' { Show-Scan }
@@ -137,6 +151,8 @@ function Invoke-One([string]$Do, [string]$What) {
         'remote-status' { if ($What -notin 'on', 'off', 'full') { throw '要寫 on、off 或 full' }; Set-Status $What }
         'add-service' { Set-Service1 $What $true }
         'remove-service' { Set-Service1 $What $false }
+        'plugins' { Invoke-Plugins list }
+        { $_ -in 'plugin-on', 'plugin-off', 'plugin-add', 'plugin-remove' } { Invoke-Plugins ($Do -replace '^plugin-', '') $What }
         'clear' {
             foreach ($d in @(Invoke-Py list-db | Where-Object { $_ })) { $null = Invoke-Py remove-db $d.name }
             $c = Read-Access; $c.folders = @(); $c.remote = $false; $c.status = $false; $c.processes = $false; $c.services = @(); Save-Access $c; Sync-Acl $c
@@ -151,7 +167,7 @@ if ($Action) {
 }
 while ($true) {
     Show-List
-    Write-Host "`n1 找出執行中的系統並勾選   2 加入資料夾   3 加入 SQLite 資料庫   4 收回一項   5 切換「別台能不能用」   6 設定「別台能不能查電腦狀態」   7 加入別台可以查的服務   0 結束"
+    Write-Host "`n1 找出執行中的系統並勾選   2 加入資料夾   3 加入 SQLite 資料庫   4 收回一項   5 切換「別台能不能用」   6 設定「別台能不能查電腦狀態」   7 加入別台可以查的服務   8 插件開關   0 結束"
     $n = Read-Host '請選擇'
     try {
         switch ($n) {
@@ -170,6 +186,7 @@ while ($true) {
             '5' { Set-Remote (-not (Read-Access).remote) }
             '6' { $w = Read-Host '輸入 off（不行）、on（磁碟、記憶體、開機時間）或 full（連程式清單）'; if ($w -in 'on', 'off', 'full') { Set-Status $w } }
             '7' { Set-Service1 (Read-Host '服務名稱（例如 HiBA Node、MSSQLSERVER）') $true }
+            '8' { Invoke-Plugins list; $w = Read-Host '輸入插件名稱來切換開關（直接按 Enter 取消）'; if ($w) { Switch-Plugin $w } }
             '0' { exit 0 }
         }
     } catch { Write-Host "  [失敗] $($_.Exception.Message)" -ForegroundColor Red }

@@ -30,13 +30,13 @@ if (-not [Environment]::Is64BitProcess) { Fail '需要 64 位元的 Windows 和 
 if (-not $TestRoot -and (-not (Test-Path $P.Env) -or -not (Test-Path $P.Jar))) { Fail '這台還沒安裝 HiBA，請先執行 install.cmd' }
 $listed = @{}
 foreach ($line in Get-Content -Encoding UTF8 (Join-Path $pkg 'SHA256SUMS')) {
-    if ($line -notmatch '^([0-9a-f]{64})  ([\w.-]+)$') { continue }
+    if ($line -notmatch '^([0-9a-f]{64})  ((?:plugins/system/)?\w[\w.-]*)$') { continue }
     $want = $Matches[1]; $file = $Matches[2]
     if (-not (Test-Path (Join-Path $pkg $file)) -or (Get-FileHash -Algorithm SHA256 (Join-Path $pkg $file)).Hash -ne $want) { Fail "$file 缺少或和安裝包清單不符，請重新複製安裝包" }
     $listed[$file] = 1
 }
-$scripts = 'ai_ask.py', 'hiba_link.py', 'files_mcp.py', 'find_files.py', 'doc_text.py', 'win_file.py', 'win_access.py', 'db_access.py', 'lite_db.py', 'data_mcp.py', 'system_mcp.py', 'data_hints.json', 'register.py', 'ai_ask_page.html'
-foreach ($f in $scripts + 'AGENTS_files.md', 'AGENTS_local.md', 'opencode.exe', 'python.zip') { if (-not $listed[$f]) { Fail "安裝包缺少 $f" } }
+$scripts = 'ai_ask.py', 'hiba_link.py', 'files_mcp.py', 'find_files.py', 'doc_text.py', 'win_file.py', 'win_access.py', 'db_access.py', 'lite_db.py', 'data_mcp.py', 'ai_plugins.py', 'data_hints.json', 'register.py', 'ai_ask_page.html'
+foreach ($f in $scripts + 'AGENTS_files.md', 'AGENTS_local.md', 'opencode.exe', 'python.zip', 'plugins/system/plugin.json', 'plugins/system/system_mcp.py', 'plugins/system/rules.md') { if (-not $listed[$f]) { Fail "安裝包缺少 $f" } }
 # 一般使用者可以在 ProgramData 先建好同名資料夾，那種不能用
 if (Test-Path $P.AiData) {
     $item = Get-Item -Force $P.AiData
@@ -53,7 +53,10 @@ if (Get-NetTCPConnection -State Listen -LocalPort 8312 -ErrorAction SilentlyCont
 $app = Join-Path $P.Ai 'app'; $agent = Join-Path $P.Ai 'agent'; $py = Join-Path $P.Ai 'python'; $pdf = Join-Path $P.Ai 'pdf'
 foreach ($d in $app, $agent, "${agent}_local", $py, $pdf) { if (Test-Path $d) { Remove-Item -Recurse -Force $d }; $null = New-Item -ItemType Directory -Force $d }
 $null = New-Item -ItemType Directory -Force $P.Scripts
-foreach ($f in $scripts) { Copy-Item -Force (Join-Path $pkg $f) $app }
+foreach ($f in $scripts + 'AGENTS_files.md', 'AGENTS_local.md') { Copy-Item -Force (Join-Path $pkg $f) $app }
+$plug = Join-Path $P.Ai 'plugins\system'   # 只換內建的插件，自己加入的不動
+if (Test-Path $plug) { Remove-Item -Recurse -Force $plug }; $null = New-Item -ItemType Directory -Force $plug
+foreach ($f in $listed.Keys | Where-Object { $_ -like 'plugins/system/*' }) { Copy-Item -Force (Join-Path $pkg $f) $plug }
 if ($listed['pdf.zip']) {
     Expand-Archive -Path (Join-Path $pkg 'pdf.zip') -DestinationPath $pdf
     $rc = Get-ChildItem (Join-Path $pdf 'cMap') -Directory | ForEach-Object { "cMapDir $($_.Name) `"$($_.FullName)`""; "cidToUnicode $($_.Name) `"$(Join-Path $pdf "cidToUnicode\$($_.Name)")`"" }
@@ -65,19 +68,11 @@ $pth = @(Get-ChildItem $py -Filter 'python*._pth')
 if ($pth.Count -ne 1 -or -not (Test-Path "$py\python.exe")) { Fail 'python.zip 不是 Windows 的 embeddable 版' }
 [IO.File]::AppendAllText($pth[0].FullName, "`r`n..\app`r`n", $utf8)   # 這個版本不會自動找程式所在的資料夾
 foreach ($f in 'hiba_common.ps1', 'hiba_ai_run.ps1', 'uninstall_hiba.ps1', 'uninstall_ai.ps1', 'ai_access.ps1', 'ai_access.cmd') { Copy-Item -Force (Join-Path $PSScriptRoot $f) $P.Scripts }
-Copy-Item -Force (Join-Path $pkg 'AGENTS_files.md') (Join-Path $agent 'AGENTS.md')
-[IO.File]::WriteAllText("${agent}_local\AGENTS.md", ((@('AGENTS_files.md', 'AGENTS_local.md') | ForEach-Object { [IO.File]::ReadAllText((Join-Path $pkg $_)) }) -join "`n"), $utf8)
-# agent 只能讀 files；agent_local 另外能用 ai_access.ps1 開放的資料夾和資料庫
-foreach ($x in @{ dir = $agent; use = @{ files = @(); system = @() } }, @{ dir = "${agent}_local"; use = @{ files = @('--auto'); data = @(); system = @() } }) {
-    $servers = [ordered]@{}; $rules = @(@{ action = '*'; resource = '*'; effect = 'deny' })
-    foreach ($n in $x.use.Keys) {
-        $servers[$n] = @{ type = 'local'; codemode = $false; command = @("$py\python.exe", '-X', 'utf8', "$app\${n}_mcp.py") + $x.use[$n] }
-        $rules += @{ action = "${n}_*"; resource = '*'; effect = 'allow' }
-    }
-    $conf = [ordered]@{ '$schema' = 'https://opencode.ai/config.json'; automations = $false; mcp = @{ servers = $servers }; permissions = $rules }
-    [IO.File]::WriteAllText((Join-Path $x.dir 'opencode.json'), ($conf | ConvertTo-Json -Depth 10), $utf8)
-}
-$v = & "$py\python.exe" -X utf8 -c 'import sys, sqlite3, ctypes, hiba_link, find_files, win_file, win_access, data_mcp, system_mcp; print(sys.version.split()[0])'
+# agent 只能讀 files；agent_local 另外能用 ai_access.ps1 開放的資料夾和資料庫；兩個都有開啟的插件
+$env:AI_DIR = $P.AiData
+& "$py\python.exe" -X utf8 "$app\ai_plugins.py" build
+if ($LASTEXITCODE -ne 0) { Fail '寫不出 AI 的設定' }
+$v = & "$py\python.exe" -X utf8 -c 'import sys, sqlite3, ctypes, hiba_link, find_files, win_file, win_access, data_mcp, ai_plugins; print(sys.version.split()[0])'
 if ($LASTEXITCODE -ne 0) { Fail 'Python 不能執行' }
 Ok "程式在 $($P.Ai)（Python $v）"
 

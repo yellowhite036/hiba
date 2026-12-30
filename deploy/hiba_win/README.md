@@ -60,7 +60,20 @@ AI 預設只讀 `C:\ProgramData\HiBA-AI\files`。要開放別的，雙擊 `C:\Pr
 - **加入 SQLite 資料庫**：只能查，密碼、薪資、銀行帳號等欄位不開放。系統新增資料表後要再加一次。資料庫所在的那一層資料夾會一起給 AI 帳號讀取權限（要讀 `-wal` 檔）。
 - **別台能不能用**：預設不能，別台來問時只讀固定的資料夾。
 
-### 電腦狀態
+### 插件
+
+AI 的額外工具做成插件，一個插件是 `ai\plugins\<名稱>\` 一個資料夾，開關後下一個問題就生效。內建的 `system`（電腦狀態）預設開啟；重裝會保留開關和自己加入的插件。
+
+| 動作 | Windows（選單第 8 項，或 `ai_access.ps1`） | Linux |
+|---|---|---|
+| 列出 | `plugins` | `ai-erp plugin list` |
+| 開關 | `plugin-on <名稱>`、`plugin-off <名稱>` | `ai-erp plugin on <名稱>`、`off <名稱>` |
+| 加入（先關著） | `plugin-add <資料夾>` | `ai-erp plugin add <資料夾>` |
+| 移除 | `plugin-remove <名稱>` | `ai-erp plugin remove <名稱>` |
+
+自己寫插件時照 `hiba_dist/ai/plugins/system` 的格式：`plugin.json`、一支 Python 的 MCP 程式、選用的 `rules.md`。插件和 AI 用同一個帳號執行，Linux 上也就是 HiBA 的帳號，只加入信任的程式；能不能回答別台，由插件用環境變數 `AI_ORIGIN` 自己檢查。
+
+### 電腦狀態（system 插件）
 
 AI 可以查磁碟空間、記憶體、CPU、開機多久、服務有沒有在執行，以及執行中的程式清單。只能看，不能啟動或停止，也不顯示啟動指令。在這台電腦的 `http://127.0.0.1:8312` 提問都能用；別台來問預設不行，用選單第 6、7 項設定，或在系統管理員的 PowerShell 執行 `powershell -ExecutionPolicy Bypass -File "C:\Program Files\HiBA\scripts\ai_access.ps1" <指令>`：
 

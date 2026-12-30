@@ -27,7 +27,10 @@ def settings():
     try:
         with open(SETTINGS, encoding="utf-8-sig") as f:
             d = json.load(f)
-        return d if isinstance(d, dict) else {}
+        if not isinstance(d, dict):
+            return {}
+        r = d.get("remoteServices")
+        return {**d, "remoteServices": [x for x in r if isinstance(x, str) and x] if isinstance(r, list) else []}
     except (OSError, ValueError):
         return {}
 
@@ -237,7 +240,7 @@ def query(a):
             return {"runningServices": r[:200], "count": len(r), "note": "只列名稱；要看某一個請給 name"}
         s, p = find(want, False)
         return {"services": s[:40], "programs": p[:40], **({} if s or p else {"note": "沒有這個名稱的服務或執行中的程式"})}
-    names = [str(x) for x in settings().get("remoteServices") or []]
+    names = settings().get("remoteServices", [])
     pick = [n for n in names if want.lower() in n.lower()]
     if not pick:
         return {"allowed": names, "note": "管理員只開放別台查 allowed 裡的服務，其他的不能說有沒有"}
@@ -289,7 +292,7 @@ def call(p):
 
 def configure(a):
     d = settings()
-    names = [str(x) for x in d.get("remoteServices") or []]
+    names = d.get("remoteServices", [])
     if a[:1] == ["share"] and a[1:] in (["on"], ["off"], ["full"]):
         d["remoteStatus"], d["remoteProcesses"] = a[1] != "off", a[1] == "full"
     elif a[:1] == ["service"] and len(a) == 3 and a[1] in ("add", "remove") and re.fullmatch(r"[\w .\-@()]{1,80}", a[2]):

@@ -1,0 +1,8 @@
+{
+  "name": "system",
+  "title": "電腦狀態",
+  "description": "磁碟、記憶體、開機多久、服務和執行中的程式（只能看）",
+  "version": "1.0",
+  "main": "system_mcp.py",
+  "show": ["show"]
+}
