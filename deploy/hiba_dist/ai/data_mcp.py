@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """通用資料庫查詢 MCP 工具（stdio）。不認識任何特定系統：自己找資料庫、讀出資料表和欄位，由 AI 選表和條件，程式組查詢並計算。
-只用 db_access.py 建立的唯讀帳號；AI 不能自己寫 SQL。"""
+只用 db_access.py 授權的唯讀帳號或表（SQLite）；AI 不能自己寫 SQL。"""
 import json, os, re, sys, threading, time
 from concurrent.futures import ThreadPoolExecutor
-import db_access as A
+import sqlite3
+import db_access as A, lite_db as L
 
 LOG = os.path.expanduser("~/.local/state/files_mcp.log")  # 和檔案工具共用，問答網頁從這裡知道用了哪些資料
 HINTS = os.path.join(os.path.dirname(os.path.realpath(__file__)), "data_hints.json")
@@ -32,10 +33,12 @@ SYN = {"order": "訂單 commande sale_order sales_order", "invoice": "發票 帳
        "customer": "客戶 顧客 client partner societe contact organization_contact", "supplier": "供應商 廠商 vendor fournisseur partner societe contact",
        "product": "產品 商品 item produit article", "stock": "庫存 inventory quant warehouse bin stock_level", "payment": "付款 收款 paiement transaction",
        "employee": "員工 人員 user staff", "timesheet": "工時 time_log time_slot timelog task_time", "project": "專案 projet", "task": "任務 工作",
-       "purchase": "採購 purchase_order commande_fournisseur", "account": "科目 帳戶", "company": "公司 organization", "line": "明細 item detail det"}
+       "purchase": "採購 purchase_order commande_fournisseur", "account": "科目 帳戶", "company": "公司 organization", "line": "明細 item detail det",
+       "pick": "揀貨 撿貨 picking", "receipt": "收貨 進貨 入庫 receiving", "work_order": "工單 製令 workorder", "inspection": "檢驗 quality_inspection", "ncr": "不合格 不良 nonconformance",
+       "machine": "機台 設備 equipment", "alarm": "警報 告警 alert"}
 NUM = re.compile(r"int|numeric|decimal|double|real|float|money", re.I)
 DATE = re.compile(r"date|timestamp", re.I)
-CAT = re.compile(r"(^|_)(status|state|statut|type|kind|docstatus|paid|paye|active|enabled|category|billable|source)$|^is_", re.I)
+CAT = re.compile(r"(^|_)(status|state|statut|type|kind|docstatus|paid|paye|active|enabled|category|billable|source|result|level)$|^is_", re.I)
 GONE = {"deleted_at", "deletedat"}
 
 
@@ -58,14 +61,14 @@ def systems():
                 if p and not re.search(r"mysql|mariadb|postgres|redis|nginx|mongo", img, re.I):
                     apps[re.sub(r"[/\s]+", "_", p)] = img.split("@")[0]
             for s in A.servers():
-                c = cred.get(s["system"])
+                c = A.mine(s, cred)
                 if not c:
                     no.append(s["system"])
                     continue
                 for db in c["databases"]:
                     n = s["system"] if len(c["databases"]) == 1 else f"{s['system']}/{db}"
                     old = CACHE["s"].get(n)
-                    out[n] = old if old and old["cid"] == s["cid"] else {**s, "db": db, "password": c["password"], "links": (c.get("links") or {}).get(db, []), "product": apps.get(s["system"]) or apps.get(re.sub(r"-\d+$", "", s["system"]), "")}
+                    out[n] = old if old and old["cid"] == s["cid"] else {**s, "db": db, "password": c.get("password"), "allow": c.get("tables"), "pk": c.get("pk") or {}, "links": (c.get("links") or {}).get(db, []), "product": f"SQLite（{'/'.join(s['path'].split('/')[-2:])}）" if s["kind"] == "lite" else apps.get(s["system"]) or apps.get(re.sub(r"-\d+$", "", s["system"]), "")}
             CACHE.update(t=time.time(), s=out, no=no)
         return CACHE["s"]
 
@@ -96,23 +99,53 @@ def sql(s, text):
 
 
 def rows(s, text):
+    if s["kind"] == "lite":
+        try:
+            return L.run(s["path"], s["allow"], text)
+        except sqlite3.Error as e:
+            raise ToolError("查詢太久，請加條件縮小範圍" if "interrupt" in str(e) else f"資料庫不接受這個查詢：{str(e)[:160]}")
     return [json.loads(l) for l in sql(s, text) if l]
 
 
 def q(s, name):
     if not A.SAFE.fullmatch(name):
         raise ToolError("欄位名稱不正確")
-    c = '"' if s["kind"] == "pg" else "`"
+    c = "`" if s["kind"] == "my" else '"'
     return c + name + c
 
 
 def lit(s, v):  # 值一律轉成十六進位，不會被當成指令
     h = str(v).encode("utf-8", "replace").hex()
+    if s["kind"] == "lite":
+        return f"cast(x'{h}' as text)"
     return f"convert_from(decode('{h}','hex'),'UTF8')" if s["kind"] == "pg" else f"convert(x'{h}' using utf8mb4)" if h else "''"
 
 
 def text_of(s, e):
+    if s["kind"] == "lite":
+        return f"cast({e} as text)"
     return f"({e})::text" if s["kind"] == "pg" else f"convert({e} using utf8mb4)"
+
+
+def day(s, e, part):
+    """日期 → 年、月或日的文字"""
+    if s["kind"] == "lite":
+        return f"substr({e},1,{ {'year': 4, 'month': 7, 'day': 10}[part] })"
+    pg, my = {"month": ("YYYY-MM", "%Y-%m"), "year": ("YYYY", "%Y"), "day": ("YYYY-MM-DD", "%Y-%m-%d")}[part]
+    return f"to_char({e},'{pg}')" if s["kind"] == "pg" else f"date_format({e},'{my}')"
+
+
+def lite_schema(s):
+    """授權時記下的表和欄位，去掉現在已經不存在或規則不再開放的"""
+    try:
+        now = A.L.columns(s["path"])
+        c = L.connect(s["path"], s["allow"])
+        try:
+            return {t: {n: L.real_type(c, t, n, typ) for n, typ in cols if n in s["allow"][t] and n in A.visible(t, cols)} for t, cols in now.items() if t in s["allow"] and A.visible(t, cols)}
+        finally:
+            c.close()
+    except sqlite3.Error as e:
+        raise ToolError(f"讀不到資料庫：{str(e)[:160]}")
 
 
 def schema(s):
@@ -122,8 +155,8 @@ def schema(s):
             return s["tables"]
         me = "current_schema()" if s["kind"] == "pg" else "database()"
         cat = (lambda *c: "||chr(9)||".join(c)) if s["kind"] == "pg" else (lambda *c: f"concat_ws(char(9),{','.join(c)})")
-        t = {}
-        for l in sql(s, f"select {cat('table_name', 'column_name', 'data_type')} from information_schema.columns where table_schema={me} order by table_name,ordinal_position"):
+        t = lite_schema(s) if s["kind"] == "lite" else {}
+        for l in [] if s["kind"] == "lite" else sql(s, f"select {cat('table_name', 'column_name', 'data_type')} from information_schema.columns where table_schema={me} order by table_name,ordinal_position"):
             a = l.split("\t")
             if len(a) == 3 and A.allowed_table(a[0]) and A.allowed_column(*a):
                 t.setdefault(a[0], {})[a[1]] = a[2]
@@ -212,7 +245,8 @@ class Query:
                 return e
         for a, b in (("first_name", "last_name"), ("firstname", "lastname")):
             if a in w and b in w:
-                return f"trim(concat({alias}.{q(s, w[a])},' ',{alias}.{q(s, w[b])}))"
+                x, y = f"{alias}.{q(s, w[a])}", f"{alias}.{q(s, w[b])}"
+                return f"trim(coalesce({x},'')||' '||coalesce({y},''))" if s["kind"] == "lite" else f"trim(concat({x},' ',{y}))"
         if depth < 2:
             for c in sorted(cols, key=lambda c: len(c)):
                 if (t, c) in s["ref"] and re.search(r"^(user|partner|contact|party|person|product_tmpl|employee|resource)_id$", A.WORD(c)) and s["ref"][(t, c)][0] != t:
@@ -224,6 +258,13 @@ class Query:
             if n in w:
                 return f"{alias}.{q(s, w[n])}"
 
+    def at(self, alias, t, c):
+        """一個欄位的 SQL；SQLite 的時間統一成 2026-12-30 08:00:00 這種文字，沒有填的當成空的"""
+        e, typ = f"{alias}.{q(self.s, c)}", schema(self.s)[t][c]
+        if self.s["kind"] == "lite" and typ.startswith("date"):
+            e = f"nullif(replace({e},'T',' '),'')" if typ == "date" else f"datetime({e}{'/1000' if typ.endswith('ms') else ''},'unixepoch','localtime')"
+        return e
+
     def expr(self, name):
         """欄位或 欄位.name／欄位.另一欄 → (SQL, 型別, 正式名稱)"""
         s, name = self.s, str(name)
@@ -231,7 +272,7 @@ class Query:
         if m and name not in schema(s)[self.t]:  # 兩個欄位相減或相乘；日期相減得到小時
             (a, ta, na), (b, tb, nb) = self.expr(m[1]), self.expr(m[3])
             if m[2] == "-" and DATE.search(ta) and DATE.search(tb):
-                e = f"extract(epoch from ({a}-{b}))/3600.0" if s["kind"] == "pg" else f"timestampdiff(second,{b},{a})/3600.0"
+                e = f"(julianday({a})-julianday({b}))*24.0" if s["kind"] == "lite" else f"extract(epoch from ({a}-{b}))/3600.0" if s["kind"] == "pg" else f"timestampdiff(second,{b},{a})/3600.0"
                 return e, "numeric", f"{na} - {nb}（小時）"
             if NUM.search(ta) and NUM.search(tb):
                 return f"({a}{m[2]}{b})", "numeric", f"{na} {m[2]} {nb}"
@@ -239,7 +280,7 @@ class Query:
         head, _, tail = name.partition(".")
         c = col(s, self.t, head)
         if not tail:
-            return f"t.{q(s, c)}", schema(s)[self.t][c], c
+            return self.at("t", self.t, c), schema(s)[self.t][c], c
         if (self.t, c) not in s["ref"]:
             if tail == "name":
                 return f"t.{q(s, c)}", schema(s)[self.t][c], c
@@ -252,7 +293,7 @@ class Query:
             if "name" not in schema(s)[rt]:  # 對應的表沒有名稱，就給編號
                 return f"t.{q(s, c)}", schema(s)[self.t][c], c
         k = col(s, rt, tail)
-        return f"{a}.{q(s, k)}", schema(s)[rt][k], f"{c}.{k}"
+        return self.at(a, rt, k), schema(s)[rt][k], f"{c}.{k}"
 
 
 def condition(Q, w):
@@ -272,15 +313,18 @@ def condition(Q, w):
         return blank if op == "empty" else f"not {blank}"
     if op == "contains":
         v = v.lower().replace("|", "||").replace("%", "|%").replace("_", "|_")
-        return f"lower({text_of(s, e)}) like concat('%',{lit(s, v)},'%') escape '|'"
+        like = f"'%'||{lit(s, v)}||'%'" if s["kind"] == "lite" else f"concat('%',{lit(s, v)},'%')"
+        return f"lower({text_of(s, e)}) like {like} escape '|'"
     if v == "" or v.lower() == "null":
         return f"{e} is null" if op == "=" else f"{e} is not null"
     if DATE.search(typ):
         if re.fullmatch(r"\d{4}(-\d\d)?", v) and op in ("=", "!="):
-            fmt = f"to_char({e},'{'YYYY-MM' if len(v) == 7 else 'YYYY'}')" if s["kind"] == "pg" else f"date_format({e},'{'%Y-%m' if len(v) == 7 else '%Y'}')"
-            return f"{fmt}{op}{lit(s, v)}"
+            return f"{day(s, e, 'month' if len(v) == 7 else 'year')}{op}{lit(s, v)}"
         if not re.fullmatch(r"\d{4}-\d\d-\d\d([ T]\d\d:\d\d(:\d\d)?)?", v):
             raise ToolError("日期要寫成 2026-12-24，整個月用 = 2026-12")
+        if s["kind"] == "lite":  # 文字比大小，兩邊取一樣的長度
+            v = v.replace("T", " ")
+            return f"substr({e},1,{len(v)}){op}{lit(s, v)}"
         return f"cast({e} as date){op}cast('{v}' as date)" if len(v) == 10 else f"{e}{op}cast('{v}' as {'timestamp' if s['kind'] == 'pg' else 'datetime'})"
     if typ == "boolean":
         if v.lower() not in ("true", "false", "t", "f", "1", "0", "yes", "no"):
@@ -307,8 +351,9 @@ def base(Q, where):
 def select(Q, items, w, tail=""):
     s = Q.s
     f = f" from {q(s, Q.t)} t{''.join(Q.joins)}" + (" where " + " and ".join(w) if w else "")
-    if s["kind"] == "pg":
-        return f"select row_to_json(z) from (select {','.join(f'{e} as ' + chr(34) + n.replace(chr(34), '') + chr(34) for n, e in items)}{f}{tail}) z;"
+    if s["kind"] != "my":
+        named = f"select {','.join(f'{e} as ' + chr(34) + n.replace(chr(34), '') + chr(34) for n, e in items)}{f}{tail}"
+        return named if s["kind"] == "lite" else f"select row_to_json(z) from ({named}) z;"
     inner = ",".join(f"{e} as c{i}" for i, (_, e) in enumerate(items))
     return f"select json_object({','.join(f'{lit(s, n)},c{i}' for i, (n, _) in enumerate(items))}) from (select {inner}{f}{tail}) z;"
 
@@ -345,7 +390,7 @@ def pick(Q):
     for i, c in enumerate(cols):
         w, typ = A.WORD(c), cols[c]
         ref = (Q.t, c) in s["ref"]
-        sc = (100 if w in ("name", "ref", "number", "label", "title", "document_number", "invoice_number", "nom") else 95 if w in ("id", "rowid") else
+        sc = (100 if w in ("name", "ref", "number", "label", "title", "document_number", "invoice_number", "nom") else 95 if w in ("id", "rowid") or c == s["pk"].get(Q.t) else
               90 if CAT.search(w) and re.search(r"stat", w) else 85 if re.search(r"(amount_)?(grand_)?total(_ttc|_value)?$|^amount$", w) else
               80 if DATE.search(typ) and not re.search(r"creat|updat|modif|write|tms|delet|archiv", w) else 75 if w == "type" else
               72 if ref and re.search(r"partner|customer|contact|soc|supplier|employee|product|project|order|user_id", w) and not re.search(r"creat|updat|delet|write|invoice_id|shipping", w) else
@@ -386,6 +431,8 @@ def counts(s, names):
     u = " union all ".join(f"select {lit(s, n)} as n,count(*) as c from {q(s, n)}" for n in names)
     if not u:
         return {}
+    if s["kind"] == "lite":
+        return {r["n"]: r["c"] for r in rows(s, u)}
     return {r["n"]: r["c"] for r in rows(s, f"select {'row_to_json(z)' if s['kind'] == 'pg' else 'json_object(' + chr(39) + 'n' + chr(39) + ',n,' + chr(39) + 'c' + chr(39) + ',c)'} from ({u}) z;")}
 
 
@@ -394,6 +441,9 @@ def used(s):
     if time.time() - s.get("used_at", 0) > FRESH:
         names, out = list(schema(s)), []
         for i in range(0, len(names), 150):
+            if s["kind"] == "lite":
+                out += [r["n"] for r in rows(s, " union all ".join(f"select * from (select {lit(s, n)} as n from {q(s, n)} limit 1)" for n in names[i:i + 150]))]
+                continue
             u = " union all ".join(f"(select {lit(s, n)} as n from {q(s, n)} limit 1)" for n in names[i:i + 150])
             out += [r["n"] for r in rows(s, f"select {'row_to_json(z)' if s['kind'] == 'pg' else 'json_object(' + chr(39) + 'n' + chr(39) + ',n)'} from ({u}) z;")]
         s.update(used=out, used_at=time.time())
@@ -405,7 +455,7 @@ def find_data(a):
     if a.get("system"):
         sys_ = {a["system"]: system(a["system"])}
     if not sys_:
-        return {"systems": [], "note": "沒有已授權的資料庫"}
+        return {"systems": [], "note": "沒有已授權的資料庫", **({"notAuthorized": CACHE["no"]} if CACHE.get("no") else {})}
     if not w:
         return {"systems": [{"system": n, "product": s["product"]} for n, s in sys_.items()], **({"notAuthorized": CACHE["no"]} if CACHE.get("no") else {})}
 
@@ -425,7 +475,7 @@ def find_data(a):
             r = {"system": n, "product": s["product"], "tables": [{"table": t, "rows": c.get(t)} for t in full]}
             if not full:
                 r["note"] = "相關的表都是空的" if hit else "沒有名稱相關的表"
-                if a.get("system"):
+                if a.get("system") or len(schema(s)) <= 40:
                     r["tablesWithData"] = [t for t in used(s)][:150]
             elif [t for _, t in hit if t not in have]:
                 r["empty"] = [t for _, t in hit if t not in have][:5]
@@ -505,10 +555,9 @@ def query_data(a):
         g, _, part = str(a["groupBy"]).partition(":")
         e, typ, n = Q.expr(g + ".name" if "." not in g and (t, col(s, t, g)) in s["ref"] else g)
         if part and DATE.search(typ):
-            f = {"month": ("YYYY-MM", "%Y-%m"), "year": ("YYYY", "%Y"), "day": ("YYYY-MM-DD", "%Y-%m-%d")}.get(part)
-            if not f:
+            if part not in ("day", "month", "year"):
                 raise ToolError("日期分組只能用 :day、:month、:year")
-            e = f"to_char({e},'{f[0]}')" if s["kind"] == "pg" else f"date_format({e},'{f[1]}')"
+            e = day(s, e, part)
         keys = [e]
         items = [(n, e)]
         if n.endswith(".name") and "." not in g:  # 名稱可能重複，用編號分組才不會混在一起
@@ -533,7 +582,7 @@ def query_data(a):
             e = Q.expr(m[1])[0]
             order = f" order by {e} is null, {e} {(m[2] or 'asc').lower()}"
         else:
-            k = next((c for c in cols if c in ("id", "rowid", "name")), None)
+            k = next((c for c in cols if c in ("id", "rowid", "name")), s["pk"].get(t))
             order = f" order by t.{q(s, k)}" if k else ""
         got, size, page = rows(s, select(Q, items, w, f"{order} limit {limit} offset {off}")), 0, []
         for r in got:
@@ -552,6 +601,15 @@ def query_data(a):
         v = values(Q3, st, w3)
         if v and len(v) > 1:
             out["statusCounts"] = {st: mean(s, t, st, v)}
+    kind = next((c for n in ("type", "move_type", "invoice_type", "document_type", "kind") for c in cols if A.WORD(c) == n and (t, c) not in s["ref"]), None)
+    if kind and out["count"] > 1 and not str(a.get("groupBy") or "").startswith(kind) and not any(kind in str(x) for x in where):  # 發票和折讓單常放在同一張表，合計沒有意義
+        Q4 = Query(s, t); w4, _ = base(Q4, where)
+        e, extra = Q4.expr(kind)[0], [("sum", f"sum({Q4.expr(a['sum'])[0]})")] if a.get("sum") else []
+        r = rows(s, select(Q4, [("v", e), ("count", "count(*)"), *extra], w4, f" group by {e} order by count(*) desc limit 13"))
+        if 1 < len(r) < 13:
+            h = hint(s, t, kind)
+            out["byType"] = [clean({kind: f"{x['v']}（{h[str(x['v'])]}）" if str(x.get("v")) in h else x.get("v"), "count": x["count"], "sum": x.get("sum")}) for x in r]
+            note.append(f"這裡混了 {len(r)} 種 {kind}，回答時照 byType 分開說，不要只給合計")
     if note:
         out["note"] = "；".join(note)
     return out
@@ -571,7 +629,7 @@ def call(p):
         print(repr(e), file=sys.stderr, flush=True)
     os.makedirs(os.path.dirname(LOG), exist_ok=True)
     rec = {"t": time.time(), "tool": name, "args": args, "ok": err is None}
-    if name == "query_data" and res:
+    if name in ("query_data", "describe_data") and res:
         rec["source"] = f"資料庫/{res['system']}/{res['table']}"
     with open(LOG, "a", encoding="utf-8") as f:
         f.write(json.dumps(rec, ensure_ascii=False) + "\n")

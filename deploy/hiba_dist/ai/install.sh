@@ -17,7 +17,7 @@ if [ "${1:-}" = --ask-only ]; then
     echo "完成（只能提問）。網頁：http://127.0.0.1:8312"; exit 0
 fi
 
-for f in local_catalog.py hiba_mcp.py register.py AGENTS.md ai-erp ai_ask.py files_mcp.py doc_text.py find_files.py db_access.py data_mcp.py data_hints.json set_model.py hiba_link.py ai_ask_page.html AGENTS_files.md AGENTS_local.md hiba-ask; do [ -f "$f" ] || { echo "缺少檔案 $f"; exit 1; }; done
+for f in local_catalog.py hiba_mcp.py register.py AGENTS.md ai-erp ai_ask.py files_mcp.py doc_text.py find_files.py db_access.py lite_db.py data_mcp.py data_hints.json set_model.py hiba_link.py ai_ask_page.html AGENTS_files.md AGENTS_local.md hiba-ask; do [ -f "$f" ] || { echo "缺少檔案 $f"; exit 1; }; done
 command -v pdftotext >/dev/null || echo "注意：這台沒有 pdftotext，讀不了 PDF（sudo apt install poppler-utils）"
 for c in python3 crontab flock curl; do command -v $c >/dev/null || { echo "缺少 $c"; exit 1; }; done
 [ -f ~/HiBA/env.json ] || { echo "這台沒有 HiBA（找不到 ~/HiBA/env.json）"; exit 1; }
@@ -25,7 +25,7 @@ for c in python3 crontab flock curl; do command -v $c >/dev/null || { echo "缺�
 echo "1. 放好程式"
 umask 077
 mkdir -p "$LIB/agent" "$LIB/agent_local" "$AI" "$BIN" "$STATE" ~/.config/local_catalog ~/ai_files
-install -m 700 local_catalog.py hiba_mcp.py register.py ai_ask.py files_mcp.py doc_text.py find_files.py db_access.py data_mcp.py set_model.py hiba_link.py "$LIB/"
+install -m 700 local_catalog.py hiba_mcp.py register.py ai_ask.py files_mcp.py doc_text.py find_files.py db_access.py lite_db.py data_mcp.py set_model.py hiba_link.py "$LIB/"
 install -m 600 ai_ask_page.html data_hints.json "$LIB/"
 install -m 700 ai-erp hiba-ask "$BIN/"
 install -m 600 AGENTS_files.md "$LIB/agent/AGENTS.md"

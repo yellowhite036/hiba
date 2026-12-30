@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """讓 AI 可以查系統資料庫：在正在執行的資料庫容器裡建立只能讀的帳號 ai_reader，每套系統授權一次。
+SQLite 沒有帳號，改成記下可以看的表和欄位，查詢時由 SQLite 逐欄檢查（lite_db.py）。
   db_access.py list              列出找到的資料庫、授權了沒
   db_access.py grant 系統 | --all 授權（重複執行會依規則重新整理，例如系統升級後有新的表）
   db_access.py revoke 系統|--all  移除帳號
 帳號只看得到一般資料表和欄位；密碼、金鑰、薪資、銀行帳號、信件、系統設定不授權，由資料庫本身拒絕。"""
 import fcntl, json, os, re, secrets, subprocess, sys
+import lite_db as L
 
 USER = "ai_reader"
 CRED = os.path.expanduser(os.environ.get("DB_READERS", "~/.config/local_catalog/db_readers.json"))
@@ -70,7 +72,13 @@ def servers():
         n[s["system"]] = n.get(s["system"], 0) + 1
         if n[s["system"]] > 1:
             s["system"] += f"-{n[s['system']]}"
-    return out
+    return out + L.find({s["system"] for s in out})
+
+
+def mine(s, d):
+    """這個系統的授權資料；SQLite 要連檔案位置都相同才算，免得同名的別的資料庫被當成已授權"""
+    c = d.get(s["system"])
+    return c if c and c.get("path") == s.get("path") else None
 
 
 MY = 'exec "$(command -v mariadb || command -v mysql)" '
@@ -135,7 +143,19 @@ def drop_sql(s, dbs):
         admin(s, f"drop owned by {USER}; drop role {USER}")
 
 
+def grant_lite(s):
+    cols = L.columns(s["path"])
+    tables = {t: ok for t, ok in ((t, visible(t, c)) for t, c in cols.items()) if ok}
+    links, pk = L.keys(s["path"], tables)
+    d = load()
+    d[s["system"]] = {"path": s["path"], "databases": ["main"], "tables": tables, "links": {"main": links}, "pk": pk}
+    save(d)
+    return {os.path.basename(s["path"]): len(tables)}
+
+
 def grant(s):
+    if s["kind"] == "lite":
+        return grant_lite(s)
     dbs = [d for d in databases(s) if SAFE.fullmatch(d)]
     pw, done = secrets.token_hex(24), {}
     drop_sql(s, dbs)
@@ -175,7 +195,7 @@ def main():
     if a[0] == "list":
         d = load()
         for s in found:
-            print(f"{'✔ 已授權' if s['system'] in d else '✘ 未授權'}  {s['system']}（{'PostgreSQL' if s['kind'] == 'pg' else 'MySQL／MariaDB'}）")
+            print(f"{'✔ 已授權' if mine(s, d) else '✘ 未授權'}  {s['system']}（{'SQLite：' + s['path'] if s['kind'] == 'lite' else 'PostgreSQL' if s['kind'] == 'pg' else 'MySQL／MariaDB'}）")
         for x in sorted(set(d) - {s["system"] for s in found}):
             print(f"－ 沒有執行  {x}")
         return
@@ -192,9 +212,10 @@ def main():
                 r = grant(s)
                 print(f"✔ {s['system']}：" + "、".join(f"{db} 開放 {n} 張表" for db, n in r.items()))
             else:
-                drop_sql(s, databases(s))
+                if s["kind"] != "lite":
+                    drop_sql(s, databases(s))
                 d = load(); d.pop(s["system"], None); save(d)
-                print(f"已移除 {s['system']} 的 {USER}")
+                print(f"已移除 {s['system']} 的授權")
 
 
 if __name__ == "__main__":
