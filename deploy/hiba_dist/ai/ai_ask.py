@@ -8,17 +8,19 @@
 給這台的瀏覽器（沒有登記到 HiBA，別台讀不到）：
   GET /   GET /api/list   GET /api/targets   POST /api/ask {"q", "target"}   POST /api/delete {"id"} 或 {"all": true}
 """
-import hashlib, json, os, queue, re, secrets, shutil, sqlite3, subprocess, sys, threading, time, urllib.parse
+import hashlib, json, os, queue, re, secrets, shutil, socket, sqlite3, subprocess, sys, threading, time, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import hiba_link as link
 
 PORT, LIMIT, KEEP_DAYS = int(os.environ.get("AI_ASK_PORT", "8312")), int(os.environ.get("AI_ASK_LIMIT", "600")), 7
 HOME = os.path.expanduser("~")
 HERE = os.path.dirname(os.path.realpath(__file__))
-AGENT, FLOG = f"{HOME}/.local/lib/ai_erp/agent", f"{HOME}/.local/state/files_mcp.log"
+AGENT, FLOG = os.environ.get("AI_ASK_AGENT", f"{HOME}/.local/lib/ai_erp/agent"), f"{HOME}/.local/state/files_mcp.log"
 DB = os.environ.get("AI_ASK_DB", f"{HOME}/.local/state/ai_ask.db")
 OPENCODE = os.environ.get("AI_ASK_OPENCODE") or shutil.which("opencode", path=f"{os.environ.get('PATH', '')}:{HOME}/.local/bin:/usr/local/bin") or f"{HOME}/.local/bin/opencode"
+CONF = os.environ.get("OPENCODE_CONFIG", f"{HOME}/.config/opencode/opencode.json")  # OpenCode 也認這個變數
 OCDB = os.environ.get("AI_ASK_OCDB", f"{HOME}/.local/share/opencode/opencode.db")
+OCLOG = os.path.join(os.path.dirname(OCDB), "log", "opencode.log")
 LOCAL = "本機網頁"
 
 
@@ -33,8 +35,8 @@ def remote_files():  # 別台問的能不能讀自動找到的系統文件；沒
         return False
 
 
-def agent(origin):  # 這台網頁問的能讀 ~/ai_files 和自動找到的系統文件；別台問的看設定
-    return AGENT + "_local" if origin == LOCAL or remote_files() else AGENT
+def agent(origin):  # 這台網頁問的能讀 ~/ai_files 和自動找到的系統文件；別台問的看設定。Windows 版只有指定資料夾
+    return AGENT + "_local" if (origin == LOCAL or remote_files()) and os.path.isdir(AGENT + "_local") else AGENT
 
 
 LOCK, TODO = threading.RLock(), queue.Queue(3)
@@ -70,7 +72,7 @@ def open_db():
 
 
 def model():
-    c = json.load(open(f"{HOME}/.config/opencode/opencode.json", encoding="utf-8"))
+    c = json.load(open(CONF, encoding="utf-8"))
     p, v = next(iter(c["provider"].items()))
     return p + "/" + next(iter(v["models"]))
 
@@ -86,6 +88,28 @@ def used_files(t0):
     except (OSError, ValueError):
         pass
     return out
+
+
+def used_tool(t0):
+    try:
+        return any(json.loads(l)["t"] >= t0 for l in open(FLOG, encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+
+
+def drop_session(sid, folder):
+    """刪掉 OpenCode 的對話；本來就不在也算成功"""
+    if not re.fullmatch(r"ses_[A-Za-z0-9]+", sid):
+        return False
+    try:
+        p = subprocess.run([OPENCODE, "session", "delete", "--standalone", sid], cwd=folder, stdin=subprocess.DEVNULL,
+                           capture_output=True, encoding="utf-8", errors="replace", timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    if p.returncode and "not found" not in (p.stdout + p.stderr).lower():
+        print("刪除對話失敗", (p.stdout + p.stderr)[-300:], file=sys.stderr, flush=True)
+        return False
+    return True
 
 
 def parse(stdout):  # → 最後一段文字、OpenCode 對話編號
@@ -113,16 +137,24 @@ def work():
         db("update jobs set agent=? where id=?", (folder, jid))
         try:
             db("update jobs set model=? where id=?", (model(), jid))
-            p = subprocess.run([OPENCODE, "run", "--archived", "--format", "json", "-m", model(), "問題：" + q],
-                               cwd=folder, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=LIMIT)
-            text, r["session"] = parse(p.stdout)
+            for hint in ("", "\n（先用工具查資料，再回答。）"):
+                p = subprocess.run([OPENCODE, "run", "--standalone", "--archived", "--format", "json", "-m", model()],
+                                   cwd=folder, input="問題：" + q + hint, capture_output=True, encoding="utf-8", errors="replace",
+                                   timeout=max(1, LIMIT - (time.time() - t0)))  # 問題不放在指令上，才不會留在紀錄檔或程序清單
+                text, r["session"] = parse(p.stdout)
+                # OpenCode 只等工具約 2 秒，沒接上就直接問模型，答案會是「讀不到檔案」。完全沒用到工具就重問一次
+                if hint or not text or used_tool(t0) or time.time() - t0 > LIMIT / 2 or not drop_session(r["session"] or "", folder):
+                    break
+                r["session"] = None
+                print(time.strftime("%m-%d %H:%M:%S"), jid, "沒有用到工具，重問一次", flush=True)
             if text:
                 r.update(answer=text[:6000], state="done")
             else:
                 r.update(error="AI 沒有回答，可能連不上模型", state="failed")
                 print(p.stderr[-600:], file=sys.stderr, flush=True)
         except subprocess.TimeoutExpired as e:
-            r["session"] = parse((e.stdout or b"").decode("utf-8", "replace"))[1]
+            out = e.stdout or ""  # Linux 是 bytes，Windows 是 str
+            r["session"] = parse(out.decode("utf-8", "replace") if isinstance(out, bytes) else out)[1]
             r.update(error=f"超過 {LIMIT} 秒還沒答完", state="failed")
         except Exception as e:
             r.update(error=f"執行失敗：{type(e).__name__}", state="failed")
@@ -257,23 +289,32 @@ def remove(j):
     except link.LinkError:
         return False
     if j["session"]:
-        if not re.fullmatch(r"ses_[A-Za-z0-9]+", j["session"]):
-            return False
-        try:
-            p = subprocess.run([OPENCODE, "session", "delete", j["session"]], cwd=j["agent"] or AGENT, stdin=subprocess.DEVNULL,
-                               capture_output=True, text=True, timeout=30)
-        except (OSError, subprocess.TimeoutExpired):
-            return False
-        if p.returncode and "not found" not in (p.stdout + p.stderr).lower():
-            print("刪除對話失敗", j["id"], (p.stdout + p.stderr)[-300:], file=sys.stderr, flush=True)
+        if not drop_session(j["session"], j["agent"] or AGENT):
             return False
     return db("delete from jobs where id=? and state != 'running'", (j["id"],))[1] == 1
+
+
+def clean_log():
+    """OpenCode 會把整個指令寫進自己的紀錄檔。以前問題放在指令上，這裡清掉那時留下的。"""
+    try:
+        with open(OCLOG, "r+b") as f:
+            lines = f.readlines()
+            keep = [l for l in lines if b'\\"--archived\\"' not in l]
+            if len(keep) != len(lines):
+                f.seek(0)
+                f.writelines(keep)
+                f.truncate()
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        print("整理 OpenCode 紀錄檔失敗", e, file=sys.stderr, flush=True)
 
 
 def compact():
     """刪除後資料庫檔案裡還會留下舊文字，重整一次才會真的消失；AI 在忙就等下一次。"""
     if not os.path.exists(OCDB) or db("select * from jobs where state='running'")[0]:
         return
+    clean_log()
     try:
         c = sqlite3.connect(OCDB, timeout=5, isolation_level=None)
         try:
@@ -427,8 +468,17 @@ class H(BaseHTTPRequestHandler):
         pass
 
 
+class Server(ThreadingHTTPServer):
+    if os.name == "nt":  # Windows 的 SO_REUSEADDR 會讓兩個程式同時聽同一個埠，改用獨占
+        allow_reuse_address = False
+
+        def server_bind(self):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            super().server_bind()
+
+
 if __name__ == "__main__":
-    server = ThreadingHTTPServer(("127.0.0.1", PORT), H)  # 先占住埠，確定只有一份在跑再動資料庫
+    server = Server(("127.0.0.1", PORT), H)  # 先占住埠，確定只有一份在跑再動資料庫
     open_db()
     threading.Thread(target=work, daemon=True).start()
     threading.Thread(target=purge, daemon=True).start()

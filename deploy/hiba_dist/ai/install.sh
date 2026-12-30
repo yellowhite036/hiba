@@ -34,9 +34,9 @@ install -m 600 AGENTS.md "$AI/AGENTS.md"
 python3 - "$AI/opencode.json" "$LIB/agent/opencode.json" "$LIB/agent_local/opencode.json" "$LIB" <<'P'
 import json, sys
 for path, use in ((sys.argv[1], {"hiba": []}), (sys.argv[2], {"files": []}), (sys.argv[3], {"files": ["--auto"], "data": []})):
-    rules = [{"action": a, "resource": "*", "effect": e} for a, e in (("*", "deny"), ("execute", "allow"), *((n + "_*", "allow") for n in use))]
+    rules = [{"action": a, "resource": "*", "effect": e} for a, e in (("*", "deny"), *((n + "_*", "allow") for n in use))]
     json.dump({"$schema": "https://opencode.ai/config.json", "automations": False,
-               "mcp": {"servers": {n: {"type": "local", "command": ["python3", f"{sys.argv[4]}/{n}_mcp.py", *x]} for n, x in use.items()}}, "permissions": rules},
+               "mcp": {"servers": {n: {"type": "local", "codemode": False, "command": ["python3", f"{sys.argv[4]}/{n}_mcp.py", *x]} for n, x in use.items()}}, "permissions": rules},
               open(path, "w"), ensure_ascii=False, indent=2)
 P
 say "完成"

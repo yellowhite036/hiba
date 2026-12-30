@@ -353,4 +353,29 @@ class SettingSyncTest {
             assertThat(SettingTool.badUrl(u)).as(u).isNotNull();
         }
     }
+
+    @Test
+    @DisplayName("Windows 版：設定寫到 aiDir/config；沒有那個資料夾就當成沒裝 AI；可以取消")
+    void separateAiFolder() throws Exception {
+        Node a = new Node("W", 'E', "default", false);
+        Path ai = tmp.resolve("HiBA-AI");
+        PublicKey tpm = chain.get(a.ek);
+        SettingSync win = new SettingSync(a.home, a.home, ai, a.ek, "W", "default", d -> new byte[1],
+                e -> Optional.of(tpm), List.of(admin.getAddress()));
+        JSONObject s1 = setting("sk-1", admin, a);
+        win.merge(wrap(s1));
+        assertThat(ai).doesNotExist();
+
+        Files.createDirectories(ai.resolve("config"));
+        win.apply();
+        Path conf = ai.resolve("config/opencode.json");
+        assertThat(Files.readString(conf)).contains("sk-1");
+        assertThat(a.conf()).isNull();
+
+        JSONObject s2 = setting("sk-2", admin, a);
+        win.merge(wrap(s2));
+        assertThat(Files.readString(conf)).contains("sk-2");
+        win.merge(wrap(undo(s2)));
+        assertThat(Files.readString(conf)).contains("sk-1");
+    }
 }

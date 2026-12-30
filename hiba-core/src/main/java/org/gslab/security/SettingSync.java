@@ -9,6 +9,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.security.GeneralSecurityException;
 import java.security.KeyPair;
 import java.security.PublicKey;
@@ -46,6 +47,7 @@ import org.slf4j.LoggerFactory;
  * <p>
  * 這台裝了 AI（{@code ~/.local/lib/ai_erp/agent}）才會套用：寫到 {@code ~/.config/opencode/opencode.json}（只有本人能讀），
  * 之前的設定留在 {@code opencode.json.previous}，管理員可以簽一份「取消」讓節點換回去。
+ * Windows 版 AI 用另一個帳號執行，位置由 env.json 的 {@code SharedSettings.aiDir} 指定（底下的 {@code config}）。
  * 用 {@code ai-erp model} 自己改過的設定會保留到管理員下次發布。
  * env.json 可以設定 {@code "SharedSettings": {"enabled": true, "group": "default"}}；不同客戶用不同 group。
  * </p>
@@ -75,6 +77,8 @@ public final class SettingSync {
     private final Path dir;
     private final Path aiMarker;
     private final Path conf;
+    /** 設定檔放在安裝程式鎖好權限的資料夾：沿用資料夾的權限，另一個帳號執行的 AI 才讀得到 */
+    private final boolean sharedDir;
     private final String ek;
     private final String name;
     private final String group;
@@ -94,9 +98,17 @@ public final class SettingSync {
     SettingSync(Path dir, Path home, String ek, String name, String group, Signer tpm,
             Function<String, Optional<PublicKey>> tpmKeys, List<String> trusted)
             throws IOException, GeneralSecurityException {
+        this(dir, home, null, ek, name, group, tpm, tpmKeys, trusted);
+    }
+
+    /** @param aiDir env.json 的 {@code SharedSettings.aiDir}（Windows 安裝程式寫入）；null 時用 home 底下的位置 */
+    SettingSync(Path dir, Path home, Path aiDir, String ek, String name, String group, Signer tpm,
+            Function<String, Optional<PublicKey>> tpmKeys, List<String> trusted)
+            throws IOException, GeneralSecurityException {
         this.dir = dir;
-        this.aiMarker = home.resolve(".local/lib/ai_erp/agent");
-        this.conf = home.resolve(".config/opencode/opencode.json");
+        this.sharedDir = aiDir != null;
+        this.aiMarker = sharedDir ? aiDir.resolve("config") : home.resolve(".local/lib/ai_erp/agent");
+        this.conf = sharedDir ? aiMarker.resolve("opencode.json") : home.resolve(".config/opencode/opencode.json");
         this.ek = ek;
         this.name = name;
         this.group = group;
@@ -154,6 +166,17 @@ public final class SettingSync {
         Path tmp = f.resolveSibling(f.getFileName() + ".tmp");
         Files.deleteIfExists(tmp);
         PrivateFile.create(tmp, content);
+        Files.move(tmp, f, StandardCopyOption.REPLACE_EXISTING);
+    }
+
+    private void writeConf(Path f, String content) throws IOException {
+        if (!sharedDir) {
+            writeAtomic(f, content);
+            return;
+        }
+        Path tmp = f.resolveSibling(f.getFileName() + ".tmp");
+        Files.deleteIfExists(tmp);
+        Files.writeString(tmp, content, StandardCharsets.UTF_8, StandardOpenOption.CREATE_NEW);
         Files.move(tmp, f, StandardCopyOption.REPLACE_EXISTING);
     }
 
@@ -250,7 +273,7 @@ public final class SettingSync {
         if (undo > 0) {
             // 只有正在用「被取消的那一份」而且沒有自己改過，才換回
             if (local.optLong("active") == undo && "active".equals(currentState()) && Files.exists(previous)) {
-                writeAtomic(conf, Files.readString(previous));
+                writeConf(conf, Files.readString(previous));
                 local.put("active", local.optLong("previousActive")).put("confSha256", fileSha256());
             }
         } else {
@@ -261,12 +284,12 @@ public final class SettingSync {
             String content = openCodeConfig(v);
             long previousActive = "active".equals(currentState()) ? local.optLong("active") : 0;
             if (Files.exists(conf)) {
-                writeAtomic(previous, Files.readString(conf));
+                writeConf(previous, Files.readString(conf));
             } else {
                 Files.createDirectories(conf.getParent());
                 Files.deleteIfExists(previous);
             }
-            writeAtomic(conf, content);
+            writeConf(conf, content);
             local.put("active", signedAt).put("previousActive", previousActive).put("confSha256", fileSha256());
         }
         local.put("handled", signedAt);
@@ -365,20 +388,22 @@ public final class SettingSync {
             return;
         }
         String group = cfg.optString("group", "default");
+        String ai = cfg.optString("aiDir", "");
+        Path aiDir = ai.isBlank() ? null : Path.of(ai);
         executor = Executors.newSingleThreadScheduledExecutor(r -> {
             Thread t = new Thread(r, "setting-sync");
             t.setDaemon(true);
             return t;
         });
-        executor.scheduleWithFixedDelay(() -> round(group), 40, EVERY_SEC, TimeUnit.SECONDS);
+        executor.scheduleWithFixedDelay(() -> round(group, aiDir), 40, EVERY_SEC, TimeUnit.SECONDS);
     }
 
-    private static void round(String group) {
+    private static void round(String group, Path aiDir) {
         try {
             SettingSync s = instance;
             if (s == null) {
                 TPMService t = HiBAInitial.tpmService;
-                s = new SettingSync(Path.of("."), Path.of(System.getProperty("user.home")), t.getEKFingerprint(),
+                s = new SettingSync(Path.of("."), Path.of(System.getProperty("user.home")), aiDir, t.getEKFingerprint(),
                         String.valueOf(HiBAInitial.nodeName), group, t::sign, ChannelTls::publicKeyOf,
                         JarSignature.TRUSTED_SIGNERS);
                 instance = s;
@@ -492,7 +517,7 @@ public final class SettingSync {
         ex.execute(() -> {
             try {
                 if (s.merge(new JSONObject(body))) {
-                    ex.schedule(() -> round(s.group), 1, TimeUnit.SECONDS); // 有新的就馬上往下傳
+                    ex.schedule(() -> round(s.group, null), 1, TimeUnit.SECONDS); // 有新的就馬上往下傳
                 }
             } catch (RuntimeException e) {
                 log.debug("[Settings] Ignored a malformed update: {}", e.toString());

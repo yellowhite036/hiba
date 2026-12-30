@@ -16,6 +16,11 @@ if (Get-ScheduledTask -TaskName $P.UpdateTask -ErrorAction SilentlyContinue) {
     Stop-ScheduledTask -TaskName $P.UpdateTask
     Unregister-ScheduledTask -TaskName $P.UpdateTask -Confirm:$false
 }
+if (Get-ScheduledTask -TaskName $P.AiTask -ErrorAction SilentlyContinue) {
+    Stop-Ai $P
+    Unregister-ScheduledTask -TaskName $P.AiTask -Confirm:$false
+    Write-Host "AI 已移除；它的文件和紀錄保留在 $($P.AiData)（裡面的 config 有 API 金鑰）。"
+}
 Stop-Hiba $P
 if (Get-ScheduledTask -TaskName $P.NodeTask -ErrorAction SilentlyContinue) { Unregister-ScheduledTask -TaskName $P.NodeTask -Confirm:$false }
 if (-not $TestRoot) { Get-NetFirewallRule -Group $P.FirewallGroup -ErrorAction SilentlyContinue | Remove-NetFirewallRule }

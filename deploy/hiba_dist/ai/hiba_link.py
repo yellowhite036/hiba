@@ -52,6 +52,8 @@ def targets():
 
 def local_sources():
     """這台自己登記、指到本機 AI 問答服務的來源名稱"""
+    if os.environ.get("AI_SOURCE"):  # Windows：AI 的帳號讀不到 env.json，由安裝程式告訴它
+        return {os.environ["AI_SOURCE"]}
     try:
         conf = json.load(open(os.path.expanduser("~/HiBA/env.json"), encoding="utf-8")).get("DataSources") or {}
         return {n for n, d in conf.items() if isinstance(d, dict) and str(d.get("url", "")).endswith(":8312")}
@@ -77,10 +79,17 @@ def call(source, query, params):
     return d.get("json") or {}, d.get("node")
 
 
+def open_log():
+    if os.name == "nt":  # 不擋住 HiBA 換紀錄檔
+        import win_file
+        return win_file.open_shared(LOG)
+    return open(LOG, "rb")
+
+
 def initiator(sha12):
     """用回覆的雜湊在 HiBA 紀錄找出同一個任務 → (發起節點, 有效簽章數)；分不清就回 None。"""
     try:
-        with open(LOG, "rb") as f:
+        with open_log() as f:
             f.seek(max(0, os.path.getsize(LOG) - 400_000))
             lines = f.read().decode("utf-8", "replace").splitlines()
     except OSError:

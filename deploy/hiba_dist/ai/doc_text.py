@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """把 PDF、Word、Excel 轉成純文字。內容從 stdin 進，JSON 從 stdout 出；不寫檔、不執行巨集、不連網。"""
-import datetime, io, json, re, resource, subprocess, sys, zipfile
+import datetime, io, json, os, re, subprocess, sys, zipfile
 import xml.etree.ElementTree as ET
 
 MAX_XML, MAX_LINES, MAX_OUT = 60 * 1024 * 1024, 20000, 4_000_000
@@ -314,8 +314,13 @@ def xlsx(z):
 
 # ---- PDF ----
 def pdf(b):
+    tool = "pdftotext"
+    if os.name == "nt":
+        tool = os.path.join(os.path.dirname(os.path.realpath(__file__)), "pdftotext.exe")
+        if not os.path.isfile(tool):
+            raise Bad("Windows 版目前還不能讀 PDF")
     try:
-        r = subprocess.run(["pdftotext", "-layout", "-enc", "UTF-8", "-", "-"], input=b, capture_output=True, timeout=25)
+        r = subprocess.run([tool, "-layout", "-enc", "UTF-8", "-", "-"], input=b, capture_output=True, timeout=25)
     except FileNotFoundError:
         raise Bad("這台沒有 pdftotext，不能讀 PDF")
     except subprocess.TimeoutExpired:
@@ -371,10 +376,27 @@ def radicals(s):  # 有些 PDF 會把「日」存成長得一樣的部首字，�
     return re.sub(r"[\u2e80-\u2fd5]", lambda m: unicodedata.normalize("NFKC", m.group()), s)
 
 
+def limit(memory=700 * 1024 * 1024, cpu=25):
+    """限制這個程序的記憶體和 CPU 秒數，壞檔不會拖垮電腦；設定失敗就不處理檔案"""
+    if os.name != "nt":
+        import resource
+        resource.setrlimit(resource.RLIMIT_AS, (memory,) * 2)
+        resource.setrlimit(resource.RLIMIT_CPU, (cpu, cpu))
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+        return
+    import ctypes, struct
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateJobObjectW.restype = k.GetCurrentProcess.restype = ctypes.c_void_p
+    # JOBOBJECT_EXTENDED_LIMIT_INFORMATION（64 位元，144 bytes）：PROCESS_TIME 0x2、PROCESS_MEMORY 0x100
+    info = struct.pack("<qqI4xQQI4xQII6QQQQQ", cpu * 10_000_000, 0, 0x102, 0, 0, 0, 0, 0, 0, *[0] * 6, memory, 0, 0, 0)
+    job = k.CreateJobObjectW(None, None)
+    if not (job and k.SetInformationJobObject(ctypes.c_void_p(job), 9, info, len(info))
+            and k.AssignProcessToJobObject(ctypes.c_void_p(job), ctypes.c_void_p(k.GetCurrentProcess()))):
+        raise ctypes.WinError(ctypes.get_last_error())
+
+
 if __name__ == "__main__":
-    resource.setrlimit(resource.RLIMIT_AS, (700 * 1024 * 1024,) * 2)
-    resource.setrlimit(resource.RLIMIT_CPU, (25, 25))
-    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    limit()
     try:
         lines, notes = convert(sys.stdin.buffer.read())
         out, size = [], 0

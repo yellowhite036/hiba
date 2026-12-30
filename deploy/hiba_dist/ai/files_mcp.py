@@ -5,13 +5,16 @@ import json, os, re, stat, subprocess, sys, time
 import find_files as ff
 
 AUTO = "--auto" in sys.argv[1:]
+WIN = os.name == "nt"
+if WIN:
+    import win_file
 
 ROOT = os.path.realpath(os.path.expanduser(os.environ.get("AI_FILES", "~/ai_files")))
 LOG = os.path.expanduser("~/.local/state/files_mcp.log")
 DOC = os.path.join(os.path.dirname(os.path.realpath(__file__)), "doc_text.py")
 MAX_CHARS, MAX_SIZE, MAX_DOC, MAX_FILES, SEARCH_SECONDS = 12000, 5 * 1024 * 1024, 30 * 1024 * 1024, 2000, 40
 CACHE = {}
-OWN = {"AGENTS.md", "opencode.json"}  # AI 自己的設定檔，不是資料
+OWN = {"agents.md", "opencode.json"}  # AI 自己的設定檔，不是資料
 TOOLS = [
     {"name": "list_files", "description": "列出讀得到的檔案、大小和修改時間。先用這個找檔案。" + ("places 是自動找到的系統和檔案位置。檔案很多時用 contains 縮小，例如單號或系統名稱。" if AUTO else ""),
      "inputSchema": {"type": "object", "properties": {"contains": {"type": "string", "description": "只列路徑包含這段文字的"}}}},
@@ -30,17 +33,28 @@ class ToolError(Exception):
 def walk():
     n = 0
     for d, dirs, files in os.walk(ROOT):  # 不跟隨連結
-        dirs[:] = sorted(x for x in dirs if not x.startswith("."))
+        dirs[:] = sorted(x for x in dirs if not x.startswith(".") and not (WIN and win_file.linked(os.path.join(d, x))))
         for f in sorted(files):
             p = os.path.join(d, f)
-            if f.startswith(".") or f in OWN or not stat.S_ISREG(os.lstat(p).st_mode):
+            try:
+                st = os.lstat(p)
+            except OSError:  # 剛好被刪掉
+                continue
+            if f.startswith(".") or f.lower() in OWN or not stat.S_ISREG(st.st_mode) or WIN and win_file.hidden(f, st):
                 continue
             n += 1
             if n > MAX_FILES:
                 return
-            yield os.path.relpath(p, ROOT)
+            yield os.path.relpath(p, ROOT).replace(os.sep, "/")
     if AUTO:
         yield from ff.scan()["files"]
+
+
+def real(p):
+    try:
+        return os.path.realpath(p)
+    except (OSError, ValueError):  # 例如 Windows 的裝置名稱 NUL
+        return None
 
 
 def load(rel):
@@ -58,8 +72,10 @@ def load(rel):
                 raise ToolError("讀不到這個檔案，可能太大、已移走或系統已停止")
             remember(key, to_lines(b))
         return CACHE[key]
+    if WIN and re.search(r'[:*?"<>|\x00-\x1f]', rel):  # 冒號：磁碟代號或隱藏的資料流
+        raise ToolError("只能讀 list_files 列出的檔案")
     p = os.path.normpath(os.path.join(ROOT, rel))
-    if os.path.realpath(p) != p or not p.startswith(ROOT + os.sep) or any(x.startswith(".") or x in OWN for x in os.path.relpath(p, ROOT).split(os.sep)):
+    if real(p) != p or not p.startswith(ROOT + os.sep) or any(x.startswith(".") or x.lower() in OWN for x in p[len(ROOT) + 1:].split(os.sep)):
         raise ToolError("只能讀 list_files 列出的檔案")
     return read_host(ROOT, p, rel)
 
@@ -71,14 +87,16 @@ def remember(key, res):
 
 
 def read_host(root, p, rel):
-    if os.path.realpath(p) != p or not p.startswith(root + os.sep):
+    if real(p) != p or not p.startswith(root + os.sep):
         raise ToolError("只能讀 list_files 列出的檔案")
     try:
-        fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        f = win_file.open_exact(p) if WIN else os.fdopen(os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb")
     except OSError:
         raise ToolError(f"沒有這個檔案：{rel[:100]}")
-    with os.fdopen(fd, "rb") as f:
+    with f:
         st = os.fstat(f.fileno())
+        if WIN and win_file.hidden(os.path.basename(p), st):
+            raise ToolError("只能讀 list_files 列出的檔案")
         if not stat.S_ISREG(st.st_mode) or st.st_nlink > 1:
             raise ToolError("這不是一般檔案，不能讀")
         if st.st_size > MAX_DOC:
@@ -188,7 +206,7 @@ def call(p):
     return {"content": [{"type": "text", "text": err or json.dumps(res, ensure_ascii=False)}], "isError": err is not None}
 
 
-for line in sys.stdin:
+for line in sys.stdin.buffer:
     try:
         m = json.loads(line)
     except ValueError:
