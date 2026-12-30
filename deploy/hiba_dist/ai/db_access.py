@@ -5,7 +5,7 @@ SQLite 沒有帳號，改成記下可以看的表和欄位，查詢時由 SQLite
   db_access.py grant 系統 | --all 授權（重複執行會依規則重新整理，例如系統升級後有新的表）
   db_access.py revoke 系統|--all  移除帳號
 帳號只看得到一般資料表和欄位；密碼、金鑰、薪資、銀行帳號、信件、系統設定不授權，由資料庫本身拒絕。"""
-import fcntl, json, os, re, secrets, subprocess, sys
+import json, os, re, secrets, subprocess, sys
 import lite_db as L
 
 USER = "ai_reader"
@@ -58,6 +58,8 @@ def docker(args, data=None, env=None, timeout=60):
 
 def servers():
     """正在執行的資料庫容器 → [{system, cid, kind}]。用映像裡的客戶端程式判斷，不看容器名稱。"""
+    if os.name == "nt":  # Windows 只有管理員勾選過的 SQLite（win_access.py）
+        return [{"system": n, "cid": c["path"], "kind": "lite", "path": c["path"], "maria": False} for n, c in load().items() if c.get("path")]
     ids = docker(["ps", "-q", "--no-trunc"])[1].split()
     out = []
     for c in json.loads(docker(["inspect", *ids])[1]) if ids else []:
@@ -190,6 +192,7 @@ def grant(s):
 
 
 def main():
+    import fcntl
     a = sys.argv[1:] or ["list"]
     found = servers()
     if a[0] == "list":

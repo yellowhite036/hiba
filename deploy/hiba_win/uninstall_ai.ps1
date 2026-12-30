@@ -20,6 +20,12 @@ if (-not $TestRoot -and (Test-Path $P.Env)) {
     Stop-Hiba $P
     if (-not (Start-HibaAndCheck $P 5)) { Write-Host "HiBA 沒有正常啟動，請看 $($P.Data)\logs\startup.log" }
 }
+$tool = Join-Path $P.Scripts 'ai_access.ps1'
+if ((Test-Path $tool) -and (Test-Path (Join-Path $P.Ai 'python\python.exe'))) {   # 收回當初開放的讀取權限
+    $a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $tool, 'clear'); if ($TestRoot) { $a += '-TestRoot', $TestRoot }
+    & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" @a
+    if ($LASTEXITCODE -ne 0) { Write-Host '開放過的資料夾權限沒有完全收回，請先處理再移除'; exit 1 }
+}
 Set-Location $env:SystemRoot
 if (Test-Path $P.Ai) { Remove-Item -Recurse -Force $P.Ai }
 foreach ($f in 'opencode.json', 'opencode.json.previous') { Remove-Item -Force (Join-Path $P.AiData "config\$f") -ErrorAction SilentlyContinue }

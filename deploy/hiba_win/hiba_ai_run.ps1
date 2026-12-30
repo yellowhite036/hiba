@@ -22,6 +22,10 @@ $env:OPENCODE_DISABLE_AUTOUPDATE = '1'
 $env:AI_ASK_OPENCODE = Join-Path $P.Ai 'opencode.exe'
 $env:AI_ASK_AGENT = Join-Path $P.Ai 'agent'
 $env:AI_FILES = Join-Path $P.AiData 'files'
+$env:AI_ACCESS = Join-Path $P.AiData 'access.json'       # 管理員用 ai_access.ps1 開放的項目，AI 不能改
+$env:DB_READERS = Join-Path $P.AiData 'databases.json'
+$env:AI_DIR = $P.AiData; $env:HIBA_PROGRAM = $P.Program; $env:HIBA_DATA = $P.Data
+Remove-Item -Force (Join-Path $tmp 'hiba_pdf_*') -ErrorAction SilentlyContinue   # 上次中斷時留下的暫存檔
 $env:AI_SOURCE = "$(Get-Content (Join-Path $P.Ai 'source.txt') -ErrorAction SilentlyContinue)".Trim()
 $env:HIBA_LOG = Join-Path $P.Data 'logs\hiba.log'
 if ($TestRoot) { $env:HIBA_URL = 'http://127.0.0.1:9' }   # 測試不連這台正式的 HiBA，題目才不會寫上鏈

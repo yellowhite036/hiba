@@ -1,11 +1,11 @@
 """SQLite：找出執行中的系統正在用的資料庫檔案，並以唯讀方式查詢。
 SQLite 沒有帳號，所以授權的表和欄位由 db_access.py 記下來，查詢時交給 SQLite 的 authorizer 逐欄檢查，沒有列在裡面的一律拒絕。"""
-import os, re, sqlite3, stat, time, urllib.parse
+import os, pathlib, re, sqlite3, stat, time
 import find_files as F
 
 EXTS = (".db", ".db3", ".sqlite", ".sqlite3")
 FUNCS = {"count", "sum", "lower", "substr", "replace", "nullif", "coalesce", "trim", "julianday", "datetime", "like"}
-SECONDS = 15
+SECONDS = {True: 15, False: 5}  # 查詢最多幾秒；不是 WAL 模式時，查詢中系統不能寫入，所以短一點
 ISO = re.compile(r"\d{4}-\d\d-\d\d([ T]\d\d:\d\d(:\d\d(\.\d+)?)?)?(Z|[+-]\d\d:?\d\d)?")
 TIMES = re.compile(r"(^|_)(ts|at|time|timestamp|date|day|epoch)$", re.I)
 
@@ -67,11 +67,15 @@ def connect(path, allow=None):
     """唯讀開啟；給 allow（{表: 可看的欄位}）時，由 SQLite 檢查每個用到的表和欄位"""
     if not real(path):
         raise sqlite3.OperationalError("資料庫檔案不見了，或已經換成別的檔案")
-    c = sqlite3.connect("file:" + urllib.parse.quote(path) + "?mode=ro", uri=True, timeout=3)
+    with open(path, "rb") as f:
+        wal = f.read(20)[18:20] == b"\2\2"
+    # WAL 模式而沒有 -wal 檔：系統目前沒有開著資料庫。唯讀帳號不能建立 -wal，改用不動任何檔案的方式開（run 會再確認讀的時候沒有變動）
+    still = wal and not os.path.exists(path + "-wal")
+    c = sqlite3.connect(pathlib.Path(path).as_uri() + ("?immutable=1" if still else "?mode=ro"), uri=True, timeout=3)
     c.text_factory = lambda b: b.decode("utf-8", "replace")
     c.execute("pragma query_only=on")
     c.execute("pragma trusted_schema=off")
-    end = time.monotonic() + SECONDS
+    end = time.monotonic() + SECONDS[wal]
     c.set_progress_handler(lambda: time.monotonic() > end, 20000)
     if allow is not None:
         ok = {t.lower(): {x.lower() for x in cols} for t, cols in allow.items()}
@@ -156,8 +160,27 @@ def real_type(c, t, col, typ):
     return "date" if text and not v and re.search(r"(_at|_date|_time)$", col, re.I) else typ
 
 
+def mark(path):
+    st = os.stat(path)
+    return st.st_size, st.st_mtime_ns, os.path.exists(path + "-wal")
+
+
 def run(path, allow, text):
     """→ [{欄名: 值}]"""
+    for _ in range(3):
+        before = mark(path)
+        try:
+            got = once(path, allow, text)
+        except sqlite3.DatabaseError:
+            if before[2] or mark(path) == before:
+                raise
+            continue
+        if before[2] or mark(path) == before:  # 沒有 -wal 時，讀的期間檔案不能有變動
+            return got
+    raise sqlite3.OperationalError("資料正在變動，請再試一次")
+
+
+def once(path, allow, text):
     c = connect(path, allow)
     try:
         cur = c.execute(text.rstrip().rstrip(";"))

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""唯讀檔案 MCP 工具（stdio）。加上 --auto 時，另外可以讀自動找到的系統文件（見 find_files.py）。
+"""唯讀檔案 MCP 工具（stdio）。加上 --auto 時，另外可以讀自動找到的系統文件（見 find_files.py）；Windows 是管理員勾選的資料夾（win_access.py）。
 只能看 ~/ai_files 裡的文字檔、PDF、Word、Excel，不能寫、不能執行。"""
 import json, os, re, stat, subprocess, sys, time
 import find_files as ff

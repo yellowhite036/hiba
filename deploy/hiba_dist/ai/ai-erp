@@ -19,6 +19,7 @@ for s in d["systems"]:
 for r in d["sources"]: print("  ✔" if r["running"] else "  ✘", r.get("name") or r["source"], "" if r["running"] else "沒有開")' ;;
 model) shift; exec python3 ~/.local/lib/ai_erp/set_model.py "$@" ;;
 db) shift; exec python3 ~/.local/lib/ai_erp/db_access.py "$@" ;;
+remote-status) shift; exec python3 ~/.local/lib/ai_erp/system_mcp.py "${@:-show}" ;;  # 別台能不能查這台的狀態：share on|off|full ｜ service add|remove 名稱
 key) exec python3 - "${2:-}" <<'P'
 import getpass, json, os, sys
 HEAD = {"dolibarr": "DOLAPIKEY"}

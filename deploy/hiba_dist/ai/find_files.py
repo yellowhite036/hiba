@@ -185,6 +185,11 @@ def programs():
 def scan():
     if time.time() - CACHE["t"] < FRESH:
         return CACHE
+    if os.name == "nt":  # Windows 不自動開放，只看管理員勾選的資料夾
+        import win_access
+        files, places = win_access.folders()
+        CACHE.update(t=time.time(), files=files, places=places)
+        return CACHE
     files, places = {}, []
 
     def add(name, rel, info):

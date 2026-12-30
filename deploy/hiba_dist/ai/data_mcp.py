@@ -55,7 +55,7 @@ def systems():
         if time.time() - CACHE["t"] > 60:
             cred, out, no = A.load(), {}, []
             apps = {}
-            ids = A.docker(["ps", "--format", '{{.Label "com.docker.compose.project"}}\t{{.Image}}'])[1]
+            ids = "" if os.name == "nt" else A.docker(["ps", "--format", '{{.Label "com.docker.compose.project"}}\t{{.Image}}'])[1]
             for l in ids.splitlines():
                 p, _, img = l.partition("\t")
                 if p and not re.search(r"mysql|mariadb|postgres|redis|nginx|mongo", img, re.I):
@@ -68,7 +68,7 @@ def systems():
                 for db in c["databases"]:
                     n = s["system"] if len(c["databases"]) == 1 else f"{s['system']}/{db}"
                     old = CACHE["s"].get(n)
-                    out[n] = old if old and old["cid"] == s["cid"] else {**s, "db": db, "password": c.get("password"), "allow": c.get("tables"), "pk": c.get("pk") or {}, "links": (c.get("links") or {}).get(db, []), "product": f"SQLite（{'/'.join(s['path'].split('/')[-2:])}）" if s["kind"] == "lite" else apps.get(s["system"]) or apps.get(re.sub(r"-\d+$", "", s["system"]), "")}
+                    out[n] = old if old and old["cid"] == s["cid"] else {**s, "db": db, "password": c.get("password"), "allow": c.get("tables"), "pk": c.get("pk") or {}, "links": (c.get("links") or {}).get(db, []), "product": f"SQLite（{'/'.join(s['path'].replace(chr(92), '/').split('/')[-2:])}）" if s["kind"] == "lite" else apps.get(s["system"]) or apps.get(re.sub(r"-\d+$", "", s["system"]), "")}
             CACHE.update(t=time.time(), s=out, no=no)
         return CACHE["s"]
 

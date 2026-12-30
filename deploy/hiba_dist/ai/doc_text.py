@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """把 PDF、Word、Excel 轉成純文字。內容從 stdin 進，JSON 從 stdout 出；不寫檔、不執行巨集、不連網。"""
-import datetime, io, json, os, re, subprocess, sys, zipfile
+import datetime, io, json, os, re, subprocess, sys, tempfile, zipfile
 import xml.etree.ElementTree as ET
 
 MAX_XML, MAX_LINES, MAX_OUT = 60 * 1024 * 1024, 20000, 4_000_000
@@ -314,17 +314,25 @@ def xlsx(z):
 
 # ---- PDF ----
 def pdf(b):
-    tool = "pdftotext"
-    if os.name == "nt":
-        tool = os.path.join(os.path.dirname(os.path.realpath(__file__)), "pdftotext.exe")
-        if not os.path.isfile(tool):
-            raise Bad("Windows 版目前還不能讀 PDF")
+    args, tmp, win, env = ["pdftotext"], None, os.name == "nt", None
+    if win:  # Xpdf 不能從 stdin 讀，要先存成暫存檔，讀完就刪
+        d = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "pdf")
+        if not os.path.isfile(os.path.join(d, "pdftotext.exe")):
+            raise Bad("這台沒有安裝 PDF 工具，不能讀 PDF")
+        fd, tmp = tempfile.mkstemp(".pdf", "hiba_pdf_")
+        with os.fdopen(fd, "wb") as f:
+            f.write(b)
+        args = [os.path.join(d, "pdftotext.exe"), "-cfg", os.path.join(d, "xpdfrc")]
+        env = {"SystemRoot": os.environ.get("SystemRoot", "C:\\Windows")}  # Xpdf 4.06 看到改過的 USERPROFILE 會偶爾當掉，只給必要的
     try:
-        r = subprocess.run([tool, "-layout", "-enc", "UTF-8", "-", "-"], input=b, capture_output=True, timeout=25)
+        r = subprocess.run([*args, "-layout", "-enc", "UTF-8", tmp or "-", "-"], input=None if tmp else b, stdin=subprocess.DEVNULL if tmp else None, capture_output=True, timeout=25, env=env)
     except FileNotFoundError:
         raise Bad("這台沒有 pdftotext，不能讀 PDF")
     except subprocess.TimeoutExpired:
         raise Bad("PDF 太複雜，讀取逾時")
+    finally:
+        if tmp:
+            os.unlink(tmp)
     if r.returncode:
         if b"password" in r.stderr.lower():
             raise Bad("PDF 有密碼，不能讀")
@@ -342,7 +350,7 @@ def pdf(b):
             empty.append(i)
             lines.append("（這頁沒有文字，可能是掃描圖片）")
     fonts = re.search(rb"No font in show|Unknown font|Couldn't find|Unknown CMap|Unknown character collection", r.stderr)
-    if len(empty) == len(pages) and fonts:
+    if fonts and (win or len(empty) == len(pages)):  # Xpdf 遇到不認得的字型會輸出亂碼，不能當成內容
         raise Bad("這份 PDF 的字型讀不到，沒有辦法取出文字")
     if len(empty) == len(pages):
         raise Bad("這份 PDF 沒有文字，可能是掃描圖片，目前還不能讀")

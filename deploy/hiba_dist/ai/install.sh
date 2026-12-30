@@ -17,7 +17,7 @@ if [ "${1:-}" = --ask-only ]; then
     echo "完成（只能提問）。網頁：http://127.0.0.1:8312"; exit 0
 fi
 
-for f in local_catalog.py hiba_mcp.py register.py AGENTS.md ai-erp ai_ask.py files_mcp.py doc_text.py find_files.py db_access.py lite_db.py data_mcp.py data_hints.json set_model.py hiba_link.py ai_ask_page.html AGENTS_files.md AGENTS_local.md hiba-ask; do [ -f "$f" ] || { echo "缺少檔案 $f"; exit 1; }; done
+for f in local_catalog.py hiba_mcp.py register.py AGENTS.md ai-erp ai_ask.py files_mcp.py doc_text.py find_files.py db_access.py lite_db.py data_mcp.py system_mcp.py data_hints.json set_model.py hiba_link.py ai_ask_page.html AGENTS_files.md AGENTS_local.md hiba-ask; do [ -f "$f" ] || { echo "缺少檔案 $f"; exit 1; }; done
 command -v pdftotext >/dev/null || echo "注意：這台沒有 pdftotext，讀不了 PDF（sudo apt install poppler-utils）"
 for c in python3 crontab flock curl; do command -v $c >/dev/null || { echo "缺少 $c"; exit 1; }; done
 [ -f ~/HiBA/env.json ] || { echo "這台沒有 HiBA（找不到 ~/HiBA/env.json）"; exit 1; }
@@ -25,7 +25,7 @@ for c in python3 crontab flock curl; do command -v $c >/dev/null || { echo "缺�
 echo "1. 放好程式"
 umask 077
 mkdir -p "$LIB/agent" "$LIB/agent_local" "$AI" "$BIN" "$STATE" ~/.config/local_catalog ~/ai_files
-install -m 700 local_catalog.py hiba_mcp.py register.py ai_ask.py files_mcp.py doc_text.py find_files.py db_access.py lite_db.py data_mcp.py set_model.py hiba_link.py "$LIB/"
+install -m 700 local_catalog.py hiba_mcp.py register.py ai_ask.py files_mcp.py doc_text.py find_files.py db_access.py lite_db.py data_mcp.py system_mcp.py set_model.py hiba_link.py "$LIB/"
 install -m 600 ai_ask_page.html data_hints.json "$LIB/"
 install -m 700 ai-erp hiba-ask "$BIN/"
 install -m 600 AGENTS_files.md "$LIB/agent/AGENTS.md"
@@ -33,7 +33,7 @@ cat AGENTS_files.md AGENTS_local.md > "$LIB/agent_local/AGENTS.md"
 install -m 600 AGENTS.md "$AI/AGENTS.md"
 python3 - "$AI/opencode.json" "$LIB/agent/opencode.json" "$LIB/agent_local/opencode.json" "$LIB" <<'P'
 import json, sys
-for path, use in ((sys.argv[1], {"hiba": []}), (sys.argv[2], {"files": []}), (sys.argv[3], {"files": ["--auto"], "data": []})):
+for path, use in ((sys.argv[1], {"hiba": []}), (sys.argv[2], {"files": [], "system": []}), (sys.argv[3], {"files": ["--auto"], "data": [], "system": []})):
     rules = [{"action": a, "resource": "*", "effect": e} for a, e in (("*", "deny"), *((n + "_*", "allow") for n in use))]
     json.dump({"$schema": "https://opencode.ai/config.json", "automations": False,
                "mcp": {"servers": {n: {"type": "local", "codemode": False, "command": ["python3", f"{sys.argv[4]}/{n}_mcp.py", *x]} for n, x in use.items()}}, "permissions": rules},
@@ -44,7 +44,7 @@ say "完成"
 echo "2. 自動啟動（每分鐘檢查一次，沒在跑就啟動；重開機後也會）"
 line() { echo "* * * * * flock -n $STATE/$1.lock python3 $LIB/$1.py >> $STATE/$1.log 2>&1 # ai_erp"; }
 { crontab -l 2>/dev/null | grep -v '# ai_erp$' || true; line local_catalog; line ai_ask; } | crontab -
-for p in local_catalog ai_ask hiba_mcp files_mcp data_mcp; do pkill -u "$USER" -f "^python3 $LIB/$p.py( --auto)?$" || true; done   # 讓新版接手
+for p in local_catalog ai_ask hiba_mcp files_mcp data_mcp system_mcp; do pkill -u "$USER" -f "^python3 $LIB/$p.py( --auto)?$" || true; done   # 讓新版接手
 sleep 0.5
 for p in local_catalog ai_ask; do
     setsid nohup flock -n "$STATE/$p.lock" python3 "$LIB/$p.py" >> "$STATE/$p.log" 2>&1 < /dev/null &

@@ -30,12 +30,12 @@ def has_ai():
 
 def remote_files():  # 別台問的能不能讀自動找到的系統文件；沒有設定就是不行
     try:
-        return json.load(open(SETTINGS, encoding="utf-8")).get("remoteSystemFiles") is True
+        return json.load(open(SETTINGS, encoding="utf-8-sig")).get("remoteSystemFiles") is True
     except (OSError, ValueError, AttributeError):
         return False
 
 
-def agent(origin):  # 這台網頁問的能讀 ~/ai_files 和自動找到的系統文件；別台問的看設定。Windows 版只有指定資料夾
+def agent(origin):  # 這台網頁問的能讀 ~/ai_files 和自動找到的系統文件；別台問的看設定
     return AGENT + "_local" if (origin == LOCAL or remote_files()) and os.path.isdir(AGENT + "_local") else AGENT
 
 
@@ -43,7 +43,7 @@ LOCK, TODO = threading.RLock(), queue.Queue(3)
 BASE = ("id", "created", "origin", "question", "state", "answer", "error", "files", "seconds", "session")
 EXTRA = {"target": "text", "remote_id": "text", "signatures": "integer", "agent": "text", "model": "text", "logged": "integer"}
 COLS = BASE + tuple(EXTRA)
-SETTINGS = f"{HOME}/.config/local_catalog/settings.json"
+SETTINGS = os.environ.get("AI_ACCESS", f"{HOME}/.config/local_catalog/settings.json")
 REMOTE_WAIT, REMOTE_MAX, POLL = 2700, 5, float(os.environ.get("AI_ASK_POLL", "6"))
 
 
@@ -139,7 +139,8 @@ def work():
             db("update jobs set model=? where id=?", (model(), jid))
             for hint in ("", "\n（先用工具查資料，再回答。）"):
                 p = subprocess.run([OPENCODE, "run", "--standalone", "--archived", "--format", "json", "-m", model()],
-                                   cwd=folder, input="問題：" + q + hint, capture_output=True, encoding="utf-8", errors="replace",
+                                   cwd=folder, env={**os.environ, "AI_ORIGIN": "local" if j["origin"] == LOCAL else "remote"},  # system_mcp.py 用
+                                   input="問題：" + q + hint, capture_output=True, encoding="utf-8", errors="replace",
                                    timeout=max(1, LIMIT - (time.time() - t0)))  # 問題不放在指令上，才不會留在紀錄檔或程序清單
                 text, r["session"] = parse(p.stdout)
                 # OpenCode 只等工具約 2 秒，沒接上就直接問模型，答案會是「讀不到檔案」。完全沒用到工具就重問一次
